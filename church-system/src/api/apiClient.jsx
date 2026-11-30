@@ -11,24 +11,27 @@ import useAuthStore from '../store/authStore';
 export function getApiBaseUrl() {
   const envUrl = (process.env.NEXT_PUBLIC_API_URL || process.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
 
-  // 1. If explicit valid remote URL is provided in env, use it directly
+  // 1. If explicit valid remote URL is provided in env (and not an old/broken Render URL)
   if (envUrl && !envUrl.includes('localhost') && !envUrl.includes('127.0.0.1')) {
+    // Avoid browser Mixed Content (HTTPS page calling HTTP IP) by using Next.js same-origin /api rewrite proxy
+    if (typeof window !== 'undefined' && window.location.protocol === 'https:' && envUrl.startsWith('http://')) {
+      return '';
+    }
     return envUrl;
   }
 
   if (typeof window !== 'undefined') {
     const { hostname } = window.location;
 
-    // 2. If running on Vercel or any cloud hosting (*.vercel.app or custom cloud domain)
+    // 2. If running on Vercel or any cloud hosting (*.vercel.app or custom cloud domain),
+    //    use same-origin '' so Next.js rewrites in next.config.mjs proxy /api/* server-side
+    //    to the VPS backend (eliminates CORS & Mixed Content errors).
     if (
       hostname.endsWith('.vercel.app') ||
       hostname.includes('onrender.com') ||
       (hostname !== 'localhost' && hostname !== '127.0.0.1' && !hostname.startsWith('192.168.') && !hostname.startsWith('10.'))
     ) {
-      if (envUrl && !envUrl.includes('localhost')) {
-        return envUrl;
-      }
-      return 'https://church-api-3l2c.onrender.com';
+      return '';
     }
 
     // 3. If running on local Wi-Fi / LAN IP (e.g. 192.168.x.x or 10.x.x.x)
@@ -40,7 +43,7 @@ export function getApiBaseUrl() {
     return 'http://localhost:5000';
   }
 
-  return envUrl || 'http://localhost:5000';
+  return (process.env.BACKEND_API_URL || envUrl || 'http://localhost:5000').trim().replace(/\/+$/, '');
 }
 
 export const API_BASE_URL = (() => {
