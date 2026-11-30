@@ -3,9 +3,15 @@ const express = require('express');
 const mongoose = require('mongoose');
 const router = express.Router();
 const Student = require('../../models/Student');
-const Course = require('../../models/Course');
+const Course = require('../../models/education/Course');
+let LegacyCourse = null;
+try {
+  LegacyCourse = require('../../models/Course');
+} catch {
+  LegacyCourse = null;
+}
 const Teacher = require('../../models/Teacher');
-const Attendance = require('../../models/Attendance');
+const Attendance = require('../../models/education/Attendance');
 const User = require('../../models/User');
 const ClassSession = require('../../models/education/ClassSession');
 const { getEthiopianTimeInfo } = require('../../services/sessionAutoCloseService');
@@ -25,6 +31,45 @@ const getStudentFullName = (s) => {
   return [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' ').trim() || s.fullName || 'ተማሪ';
 };
 
+// Helper: Convert any Date to Ethiopian local date key (YYYY-MM-DD in UTC+3)
+// Safely maps both UTC midnight (YYYY-MM-DDT00:00:00.000Z -> 03:00 EAT) and live EAT timestamps
+const toEthiopianDateKey = (dateVal) => {
+  if (!dateVal) return '';
+  const d = new Date(dateVal);
+  if (Number.isNaN(d.getTime())) return '';
+  return new Date(d.getTime() + 3 * 60 * 60 * 1000).toISOString().split('T')[0];
+};
+
+// Helper: Collision-free grade/batch regex
+// Prevents "Batch 1" from matching "Grade 10/11/12" and "Batch 2" from matching "Grade 12"
+const buildGradeRegex = (rawGrade) => {
+  const clean = String(rawGrade || '').trim();
+  if (!clean) return null;
+  const numMatch = clean.match(/\d+/);
+  const isBatch = /batch|ዙር|distance|ርቀት/i.test(clean);
+  if (numMatch) {
+    const n = numMatch[0];
+    if (isBatch) {
+      return new RegExp(`(?:batch|ዙር)[\\s\\-_]*0*${n}(?:$|[^0-9])|^${escapeRegex(clean)}$`, 'i');
+    }
+    return new RegExp(`^(?!.*(?:batch|ዙር)).*(?:^|[^0-9])0*${n}(?:$|[^0-9])|^${escapeRegex(clean)}$`, 'i');
+  }
+  return new RegExp(escapeRegex(clean), 'i');
+};
+
+// Helper: Normalize shift query
+const buildShiftFilter = (shift) => {
+  if (!shift || shift === 'all') return null;
+  const s = String(shift).toLowerCase().trim();
+  if (s === 'night' || s === 'የማታ' || s === 'ማታ') {
+    return { $in: ['night', 'Night', 'የማታ', 'ማታ'] };
+  }
+  if (s === 'weekend' || s === 'day' || s === 'የቀን' || s === 'ቀን') {
+    return { $nin: ['night', 'Night', 'የማታ', 'ማታ'] };
+  }
+  return shift;
+};
+
 // Helper: Deduplicate attendance records per student + session/date (Present/Late/Excused overrides Absent)
 const deduplicateAttendanceRecords = (records) => {
   const map = new Map();
@@ -33,7 +78,7 @@ const deduplicateAttendanceRecords = (records) => {
     const sessKey = r.sessionId?._id
       ? r.sessionId._id.toString()
       : (r.sessionId ? r.sessionId.toString() : (r.session || (r.course?._id ? r.course._id.toString() : (r.course ? r.course.toString() : 'general'))));
-    const dateKey = r.date ? new Date(r.date).toISOString().split('T')[0] : '';
+    const dateKey = toEthiopianDateKey(r.date);
     const key = r.sessionId ? `${sId}__${sessKey}` : `${sId}__${sessKey}__${dateKey}`;
 
     if (!map.has(key)) {
@@ -48,22 +93,33 @@ const deduplicateAttendanceRecords = (records) => {
   return Array.from(map.values());
 };
 
-// Helper: Build date range query
+// Helper: Build Ethiopian Timezone (UTC+3) date range query — independent of server OS timezone!
 const buildDateRangeFilter = (startDate, endDate) => {
   const dateQuery = {};
-  if (startDate && endDate) {
-    const s = new Date(startDate);
-    s.setHours(0, 0, 0, 0);
-    const e = new Date(endDate);
-    e.setHours(23, 59, 59, 999);
+  const parseEatStart = (str) => {
+    if (!str) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(str).trim())) {
+      return new Date(`${String(str).trim()}T00:00:00.000+03:00`);
+    }
+    const d = new Date(str);
+    return Number.isNaN(d.getTime()) ? null : d;
+  };
+  const parseEatEnd = (str) => {
+    if (!str) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(str).trim())) {
+      return new Date(`${String(str).trim()}T23:59:59.999+03:00`);
+    }
+    const d = new Date(str);
+    return Number.isNaN(d.getTime()) ? null : d;
+  };
+
+  const s = parseEatStart(startDate);
+  const e = parseEatEnd(endDate);
+  if (s && e) {
     dateQuery.date = { $gte: s, $lte: e };
-  } else if (startDate) {
-    const s = new Date(startDate);
-    s.setHours(0, 0, 0, 0);
+  } else if (s) {
     dateQuery.date = { $gte: s };
-  } else if (endDate) {
-    const e = new Date(endDate);
-    e.setHours(23, 59, 59, 999);
+  } else if (e) {
     dateQuery.date = { $lte: e };
   }
   return dateQuery;
@@ -75,38 +131,64 @@ router.get('/overview', async (req, res) => {
     const { startDate, endDate, studentType, shift, grade, threshold = 75 } = req.query;
     const atRiskThreshold = Math.min(100, Math.max(10, parseInt(threshold, 10) || 75));
 
-    const query = { ...buildDateRangeFilter(startDate, endDate) };
+    const andConditions = [];
+    const dateRange = buildDateRangeFilter(startDate, endDate);
+    if (dateRange.date) andConditions.push(dateRange);
+
     if (studentType && studentType !== 'all') {
-      query.studentType = { $regex: new RegExp(`^${escapeRegex(studentType)}$`, 'i') };
-    }
-    if (shift && shift !== 'all') {
-      if (shift === 'night') {
-        query.shift = { $in: ['night', 'Night', 'የማታ', 'ማታ'] };
-      } else if (shift === 'weekend' || shift === 'day') {
-        query.shift = { $nin: ['night', 'Night', 'የማታ', 'ማታ'] };
+      if (String(studentType).toLowerCase() === 'regular') {
+        andConditions.push({
+          $or: [
+            { studentType: { $regex: /^regular$/i } },
+            { studentType: { $exists: false } },
+            { studentType: '' },
+            { studentType: null },
+          ],
+        });
       } else {
-        query.shift = shift;
+        andConditions.push({
+          studentType: { $regex: new RegExp(`^${escapeRegex(studentType)}$`, 'i') },
+        });
       }
     }
+
+    const shiftFilter = buildShiftFilter(shift);
+    if (shiftFilter) {
+      andConditions.push({ shift: shiftFilter });
+    }
+
     if (grade && grade !== 'all') {
-      const m = grade.match(/\d+/);
-      query.grade = m
-        ? { $regex: new RegExp(`(${m[0]}|${escapeRegex(grade)})`, 'i') }
-        : { $regex: new RegExp(escapeRegex(grade), 'i') };
+      const gradeRegex = buildGradeRegex(grade);
+      if (gradeRegex) {
+        andConditions.push({ $or: [{ grade: gradeRegex }, { batch: gradeRegex }] });
+      }
+    }
+
+    const query = andConditions.length > 0 ? { $and: andConditions } : {};
+
+    const studentCountQuery = {};
+    if (studentType && studentType !== 'all') {
+      studentCountQuery.studentType =
+        String(studentType).toLowerCase() === 'regular'
+          ? { $in: ['regular', 'Regular', '', null] }
+          : { $regex: new RegExp(`^${escapeRegex(studentType)}$`, 'i') };
+    }
+    if (grade && grade !== 'all') {
+      const gRe = buildGradeRegex(grade);
+      if (gRe) studentCountQuery.$or = [{ grade: gRe }, { batch: gRe }];
+    }
+    if (shiftFilter) {
+      studentCountQuery.shift = shiftFilter;
     }
 
     const [rawRecords, totalRegisteredStudents] = await Promise.all([
       Attendance.find(query)
-        .populate('student', 'firstName middleName lastName studentId grade batch studentType shift studentPhone contactPhone')
+        .populate('student', 'firstName middleName lastName studentId grade batch studentType shift studentPhone contactPhone telegramChatId')
         .populate('course', 'name code')
         .populate('sessionId', 'title grade sessionDate startTime endTime')
         .sort({ date: -1, checkInTime: -1 })
         .lean(),
-      Student.countDocuments(
-        studentType && studentType !== 'all'
-          ? { studentType: { $regex: new RegExp(`^${escapeRegex(studentType)}$`, 'i') } }
-          : {}
-      ),
+      Student.countDocuments(studentCountQuery),
     ]);
 
     const records = deduplicateAttendanceRecords(rawRecords);
@@ -119,6 +201,11 @@ router.get('/overview', async (req, res) => {
     const gradeMap = new Map();
     const dailyMap = new Map();
     const studentMap = new Map();
+    const shiftStats = {
+      weekend: { total: 0, present: 0, late: 0, excused: 0, absent: 0 },
+      night: { total: 0, present: 0, late: 0, excused: 0, absent: 0 },
+      distance: { total: 0, present: 0, late: 0, excused: 0, absent: 0 },
+    };
     const distinctSessionKeys = new Set();
 
     for (const r of records) {
@@ -128,10 +215,20 @@ router.get('/overview', async (req, res) => {
       else if (st === 'Excused') excused++;
       else if (st === 'Absent') absent++;
 
+      // Shift/Program breakdown
+      const rType = String(r.studentType || r.student?.studentType || 'regular').toLowerCase();
+      const rShift = String(r.shift || r.student?.shift || 'weekend').toLowerCase();
+      const bucket = rType === 'distance' ? shiftStats.distance : (rShift === 'night' || rShift.includes('ማታ') ? shiftStats.night : shiftStats.weekend);
+      bucket.total++;
+      if (st === 'Present') bucket.present++;
+      else if (st === 'Late') bucket.late++;
+      else if (st === 'Excused') bucket.excused++;
+      else if (st === 'Absent') bucket.absent++;
+
       // Distinct sessions
       if (r.sessionId?._id) distinctSessionKeys.add(r.sessionId._id.toString());
       else if (r.date) {
-        const dKey = new Date(r.date).toISOString().split('T')[0];
+        const dKey = toEthiopianDateKey(r.date);
         distinctSessionKeys.add(`${dKey}_${r.grade || 'gen'}_${r.session || 'reg'}`);
       }
 
@@ -147,18 +244,20 @@ router.get('/overview', async (req, res) => {
       else if (st === 'Excused') gEntry.excused++;
       else if (st === 'Absent') gEntry.absent++;
 
-      // By Date (Daily Trend)
+      // By Date (Daily Trend in Ethiopian local date)
       if (r.date) {
-        const dateKey = new Date(r.date).toISOString().split('T')[0];
-        if (!dailyMap.has(dateKey)) {
-          dailyMap.set(dateKey, { date: dateKey, total: 0, present: 0, late: 0, excused: 0, absent: 0 });
+        const dateKey = toEthiopianDateKey(r.date);
+        if (dateKey) {
+          if (!dailyMap.has(dateKey)) {
+            dailyMap.set(dateKey, { date: dateKey, total: 0, present: 0, late: 0, excused: 0, absent: 0 });
+          }
+          const dEntry = dailyMap.get(dateKey);
+          dEntry.total++;
+          if (st === 'Present') dEntry.present++;
+          else if (st === 'Late') dEntry.late++;
+          else if (st === 'Excused') dEntry.excused++;
+          else if (st === 'Absent') dEntry.absent++;
         }
-        const dEntry = dailyMap.get(dateKey);
-        dEntry.total++;
-        if (st === 'Present') dEntry.present++;
-        else if (st === 'Late') dEntry.late++;
-        else if (st === 'Excused') dEntry.excused++;
-        else if (st === 'Absent') dEntry.absent++;
       }
 
       // By Student (for At-Risk & Excellent tracking)
@@ -174,6 +273,7 @@ router.get('/overview', async (req, res) => {
             studentType: sObj?.studentType || r.studentType || 'regular',
             shift: sObj?.shift || r.shift || 'weekend',
             phone: sObj?.studentPhone || sObj?.contactPhone || '—',
+            hasTelegram: Boolean(sObj?.telegramChatId),
             present: 0,
             late: 0,
             excused: 0,
@@ -192,7 +292,9 @@ router.get('/overview', async (req, res) => {
 
     const totalRecords = records.length;
     const attendedTotal = present + late;
+    const effectiveDenomAll = Math.max(1, totalRecords - excused);
     const attendanceRate = totalRecords > 0 ? Math.round((attendedTotal / totalRecords) * 100) : 0;
+    const effectiveAttendanceRate = totalRecords > 0 ? Math.round((attendedTotal / effectiveDenomAll) * 100) : 0;
     const onTimeRate = totalRecords > 0 ? Math.round((present / totalRecords) * 100) : 0;
 
     const byGrade = Array.from(gradeMap.values())
@@ -230,6 +332,12 @@ router.get('/overview', async (req, res) => {
 
     const excellentCount = studentStatsList.filter((s) => s.rate >= 90).length;
 
+    const formatShiftStat = (b) => ({
+      ...b,
+      attended: b.present + b.late,
+      rate: b.total > 0 ? Math.round(((b.present + b.late) / b.total) * 100) : 0,
+    });
+
     res.json({
       success: true,
       filters: {
@@ -251,9 +359,15 @@ router.get('/overview', async (req, res) => {
         absent,
         attended: attendedTotal,
         attendanceRate,
+        effectiveAttendanceRate,
         onTimeRate,
         atRiskCount: atRiskStudents.length,
         excellentCount,
+      },
+      byShift: {
+        weekend: formatShiftStat(shiftStats.weekend),
+        night: formatShiftStat(shiftStats.night),
+        distance: formatShiftStat(shiftStats.distance),
       },
       byGrade,
       dailyTrend,
@@ -365,7 +479,17 @@ router.get('/student/:studentId', async (req, res) => {
     const totalAttendedAll = totalPresent + totalLate;
     const totalSessionsAll = history.length;
     const overallRate = totalSessionsAll > 0 ? Math.round((totalAttendedAll / totalSessionsAll) * 100) : 0;
+    const effectiveDenom = Math.max(1, totalSessionsAll - totalExcused);
+    const effectiveRate = totalSessionsAll > 0 ? Math.round((totalAttendedAll / effectiveDenom) * 100) : 0;
     const fullName = getStudentFullName(student);
+
+    // Current consecutive attended streak (history is sorted newest first)
+    let currentStreak = 0;
+    for (const r of history) {
+      if (r.status === 'Present' || r.status === 'Late') currentStreak++;
+      else if (r.status === 'Excused') continue;
+      else break;
+    }
 
     res.json({
       success: true,
@@ -379,6 +503,7 @@ router.get('/student/:studentId', async (req, res) => {
         shift: student.shift || 'weekend',
         phone: student.studentPhone || student.contactPhone || student.userId?.phone || '—',
         email: student.userId?.email || student.email || '—',
+        hasTelegram: Boolean(student.telegramChatId),
       },
       summary: {
         totalCourses: studentCourses.length,
@@ -389,6 +514,8 @@ router.get('/student/:studentId', async (req, res) => {
         totalAttended: totalAttendedAll,
         totalMissed: totalAbsent,
         overallRate,
+        effectiveRate,
+        currentStreak,
         isAtRisk: totalSessionsAll > 0 && overallRate < 75,
       },
       courseSummaries,
@@ -417,30 +544,26 @@ router.get('/grade/:grade', async (req, res) => {
     const rawGrade = req.params.grade;
     const { shift, studentType, startDate, endDate, totalSessionsOverride, customSessions } = req.query;
 
-    // 1. Build grade matching regex (handles 'Grade 9', '9', '9ኛ', 'Batch 1', etc.)
-    const gradeNum = rawGrade.match(/\d+/);
-    const gradeRegex = gradeNum
-      ? new RegExp(`(${gradeNum[0]}|${escapeRegex(rawGrade)})`, 'i')
-      : new RegExp(escapeRegex(rawGrade), 'i');
+    // 1. Build collision-free grade/batch matching regex (prevents Batch 1 matching Grade 10/11/12)
+    const gradeRegex = buildGradeRegex(rawGrade) || new RegExp(escapeRegex(rawGrade), 'i');
 
     const studentQuery = {
       $or: [{ grade: gradeRegex }, { batch: gradeRegex }],
     };
 
     // 2. Shift filtering: weekend vs night
-    if (shift && shift !== 'all') {
-      if (shift === 'night') {
-        studentQuery.shift = { $in: ['night', 'Night', 'የማታ', 'ማታ'] };
-      } else if (shift === 'weekend' || shift === 'day') {
-        studentQuery.shift = { $nin: ['night', 'Night', 'የማታ', 'ማታ'] };
-      } else {
-        studentQuery.shift = shift;
-      }
+    const shiftFilter = buildShiftFilter(shift);
+    if (shiftFilter) {
+      studentQuery.shift = shiftFilter;
     }
 
     // 3. Student type filtering: regular vs distance
     if (studentType && studentType !== 'all') {
-      studentQuery.studentType = { $regex: new RegExp(`^${escapeRegex(studentType)}$`, 'i') };
+      if (String(studentType).toLowerCase() === 'regular') {
+        studentQuery.studentType = { $in: ['regular', 'Regular', '', null] };
+      } else {
+        studentQuery.studentType = { $regex: new RegExp(`^${escapeRegex(studentType)}$`, 'i') };
+      }
     }
 
     const students = await Student.find(studentQuery)
@@ -476,7 +599,7 @@ router.get('/grade/:grade', async (req, res) => {
 
     const studentIds = students.map((s) => s._id);
 
-    // 4. Build Date Range Filter
+    // 4. Build Date Range Filter (Ethiopian UTC+3 boundaries)
     const dateQuery = buildDateRangeFilter(startDate, endDate);
     let sessionDateQuery = {};
     if (startDate && endDate) {
@@ -496,8 +619,21 @@ router.get('/grade/:grade', async (req, res) => {
       .lean();
 
     // 6. Query ClassSessions held for this grade / shift
+    // IMPORTANT: Only include combined sessions if they target this grade or target ALL grades!
     const sessionQuery = {
-      $or: [{ grade: gradeRegex }, { targetGrades: gradeRegex }, { isCombinedSession: true }],
+      $or: [
+        { grade: gradeRegex },
+        { targetGrades: gradeRegex },
+        {
+          isCombinedSession: true,
+          $or: [
+            { targetGrades: { $exists: false } },
+            { targetGrades: { $size: 0 } },
+            { targetGrades: { $regex: /^all$/i } },
+            { targetGrades: gradeRegex },
+          ],
+        },
+      ],
       status: { $in: ['closed', 'open', 'completed', 'active'] },
       ...sessionDateQuery,
     };
@@ -531,7 +667,7 @@ router.get('/grade/:grade', async (req, res) => {
       if (att.sessionId) {
         distinctSessionKeys.add(att.sessionId.toString());
       } else if (att.date) {
-        const dateStr = new Date(att.date).toISOString().split('T')[0];
+        const dateStr = toEthiopianDateKey(att.date);
         const sName = att.session || att.courseName || 'regular';
         distinctSessionKeys.add(`${dateStr}_${sName}`);
       }
@@ -552,7 +688,7 @@ router.get('/grade/:grade', async (req, res) => {
       const sessionKey = att.sessionId
         ? att.sessionId.toString()
         : att.date
-        ? new Date(att.date).toISOString().split('T')[0]
+        ? toEthiopianDateKey(att.date)
         : att._id.toString();
 
       if (!sessionMap.has(sessionKey)) {
@@ -600,8 +736,8 @@ router.get('/grade/:grade', async (req, res) => {
         ? totalSessionsHeld
         : Math.max(totalSessionsHeld, dedupedRecords.length);
 
-      // Fixed: missed already includes recordedAbsent + any unrecorded sessions (no double counting!)
-      const totalMissed = Math.max(recordedAbsent, studentTotalSessions - attended - excused);
+      // Missed includes recordedAbsent + any unrecorded sessions (no double counting)
+      const totalMissed = Math.max(recordedAbsent, Math.max(0, studentTotalSessions - attended - excused));
       const studentRate =
         studentTotalSessions > 0
           ? Math.round((attended / studentTotalSessions) * 100)
@@ -627,6 +763,7 @@ router.get('/grade/:grade', async (req, res) => {
         shift: student.shift || 'weekend',
         phone: student.studentPhone || student.contactPhone || '—',
         email: student.userId?.email || '—',
+        hasTelegram: Boolean(student.telegramChatId),
         present: presentOnly,
         attended,
         late,
@@ -667,7 +804,7 @@ router.get('/grade/:grade', async (req, res) => {
         atRiskCount,
         averageRate,
       },
-      sessions: classSessions.slice(0, 20).map((cs) => ({
+      sessions: classSessions.slice(0, 25).map((cs) => ({
         _id: cs._id,
         title: cs.title || cs.grade,
         sessionDate: cs.sessionDate,
@@ -696,7 +833,7 @@ router.get('/course/:courseId', async (req, res) => {
     const { startDate, endDate } = req.query;
     const dateFilter = buildDateRangeFilter(startDate, endDate);
 
-    const [course, directStudents, rawCourseAttendances] = await Promise.all([
+    let [course, directStudents, rawCourseAttendances] = await Promise.all([
       Course.findById(courseObjId).populate('teacher', 'fullName email phone').lean(),
       Student.find({ courses: courseObjId })
         .populate('userId', 'email phone')
@@ -705,16 +842,23 @@ router.get('/course/:courseId', async (req, res) => {
       Attendance.find({ course: courseObjId, ...dateFilter }).lean(),
     ]);
 
+    // Fallback to Legacy Course model if ID originated from legacy collection
+    if (!course && LegacyCourse) {
+      course = await LegacyCourse.findById(courseObjId).populate('teacher', 'fullName email phone').lean().catch(() => null);
+    }
+
     if (!course) return res.status(404).json({ success: false, message: 'Course not found' });
 
     let students = directStudents;
     if (students.length === 0 && course.grade) {
-      const m = course.grade.match(/\d+/);
-      const gRegex = m
-        ? new RegExp(`(${m[0]}|${escapeRegex(course.grade)})`, 'i')
-        : new RegExp(escapeRegex(course.grade), 'i');
+      const gRegex = buildGradeRegex(course.grade) || new RegExp(escapeRegex(course.grade), 'i');
       const fallbackQuery = { $or: [{ grade: gRegex }, { batch: gRegex }] };
-      if (course.studentType) fallbackQuery.studentType = course.studentType;
+      if (course.studentType) {
+        fallbackQuery.studentType =
+          String(course.studentType).toLowerCase() === 'regular'
+            ? { $in: ['regular', 'Regular', '', null] }
+            : course.studentType;
+      }
       students = await Student.find(fallbackQuery)
         .populate('userId', 'email phone')
         .sort({ firstName: 1, lastName: 1 })
@@ -725,7 +869,7 @@ router.get('/course/:courseId', async (req, res) => {
 
     const distinctSessionKeys = new Set(
       attendances
-        .map((a) => (a.sessionId ? a.sessionId.toString() : a.date ? new Date(a.date).toISOString().split('T')[0] : ''))
+        .map((a) => (a.sessionId ? a.sessionId.toString() : toEthiopianDateKey(a.date)))
         .filter(Boolean)
     );
     const totalSessions = distinctSessionKeys.size;
@@ -754,7 +898,7 @@ router.get('/course/:courseId', async (req, res) => {
     for (const student of students) {
       const stats = studentMap.get(student._id.toString()) || { present: 0, late: 0, excused: 0, absent: 0 };
       const attended = stats.present + stats.late;
-      const missed = Math.max(stats.absent, totalSessions - attended - stats.excused);
+      const missed = Math.max(stats.absent, Math.max(0, totalSessions - attended - stats.excused));
       const rate = totalSessions > 0 ? Math.round((attended / totalSessions) * 100) : attended > 0 ? 100 : 0;
       const isAtRisk = totalSessions > 0 && rate < 75;
       if (isAtRisk) atRiskCount++;
@@ -771,6 +915,7 @@ router.get('/course/:courseId', async (req, res) => {
         grade: student.grade || course.grade || '—',
         phone: student.studentPhone || student.contactPhone || '—',
         email: student.userId?.email || '—',
+        hasTelegram: Boolean(student.telegramChatId),
         present: stats.present,
         late: stats.late,
         excused: stats.excused,
@@ -818,13 +963,16 @@ router.get('/course/:courseId', async (req, res) => {
   }
 });
 
-// ---------- 4. By Teacher Report ----------
+// ---------- 4. By Teacher Report (Supports Date Range + EducationCourse + Direct Session Records) ----------
 router.get('/teacher/:teacherId', async (req, res) => {
   try {
     const teacherObjId = toObjectId(req.params.teacherId);
     if (!teacherObjId) {
       return res.status(400).json({ success: false, message: 'Invalid Teacher ID format' });
     }
+
+    const { startDate, endDate } = req.query;
+    const dateFilter = buildDateRangeFilter(startDate, endDate);
 
     let teacherUser = await User.findById(teacherObjId).lean();
     let teacherDoc = await Teacher.findOne({ $or: [{ _id: teacherObjId }, { userId: teacherObjId }] }).lean();
@@ -840,15 +988,36 @@ router.get('/teacher/:teacherId', async (req, res) => {
     if (teacherUser?._id) teacherIds.push(teacherUser._id);
     if (teacherDoc?._id) teacherIds.push(teacherDoc._id);
 
-    const courses = await Course.find({
+    let courses = await Course.find({
       $or: [{ teacher: { $in: teacherIds } }, { instructors: { $in: teacherIds } }],
     }).lean();
 
+    // Also include legacy courses if any exist and aren't duplicated
+    if (LegacyCourse) {
+      const legacyCourses = await LegacyCourse.find({
+        $or: [{ teacher: { $in: teacherIds } }, { instructors: { $in: teacherIds } }],
+      }).lean().catch(() => []);
+      const existingIds = new Set(courses.map((c) => c._id.toString()));
+      for (const lc of legacyCourses) {
+        if (!existingIds.has(lc._id.toString())) courses.push(lc);
+      }
+    }
+
     const courseIds = courses.map((c) => toObjectId(c._id)).filter(Boolean);
+
+    const attendanceQuery = {
+      ...dateFilter,
+      $or: [
+        ...(courseIds.length > 0 ? [{ course: { $in: courseIds } }] : []),
+        { teacher: { $in: teacherIds } },
+      ],
+    };
 
     const [allStudents, rawAttendances] = await Promise.all([
       courseIds.length > 0 ? Student.find({ courses: { $in: courseIds } }).populate('userId', 'email').lean() : [],
-      courseIds.length > 0 ? Attendance.find({ course: { $in: courseIds } }).lean() : [],
+      Attendance.find(attendanceQuery)
+        .populate('student', 'firstName middleName lastName studentId grade batch')
+        .lean(),
     ]);
 
     const attendances = deduplicateAttendanceRecords(rawAttendances);
@@ -861,7 +1030,7 @@ router.get('/teacher/:teacherId', async (req, res) => {
       const courseAtt = attendances.filter((a) => a.course?.toString() === cIdStr);
       const distinctSessions = new Set(
         courseAtt
-          .map((a) => (a.sessionId ? a.sessionId.toString() : a.date ? new Date(a.date).toISOString().split('T')[0] : ''))
+          .map((a) => (a.sessionId ? a.sessionId.toString() : toEthiopianDateKey(a.date)))
           .filter(Boolean)
       );
       const totalSessions = distinctSessions.size;
@@ -871,10 +1040,7 @@ router.get('/teacher/:teacherId', async (req, res) => {
       );
 
       if (courseStudents.length === 0 && course.grade) {
-        const m = course.grade.match(/\d+/);
-        const gRegex = m
-          ? new RegExp(`(${m[0]}|${escapeRegex(course.grade)})`, 'i')
-          : new RegExp(escapeRegex(course.grade), 'i');
+        const gRegex = buildGradeRegex(course.grade) || new RegExp(escapeRegex(course.grade), 'i');
         courseStudents = await Student.find({ $or: [{ grade: gRegex }, { batch: gRegex }] })
           .populate('userId', 'email')
           .lean();
@@ -884,7 +1050,7 @@ router.get('/teacher/:teacherId', async (req, res) => {
 
       const byStudent = new Map();
       for (const a of courseAtt) {
-        const sId = a.student?.toString();
+        const sId = (a.student?._id || a.student)?.toString();
         if (!sId) continue;
         if (!byStudent.has(sId)) byStudent.set(sId, { present: 0, late: 0, excused: 0, absent: 0 });
         const entry = byStudent.get(sId);
@@ -898,7 +1064,7 @@ router.get('/teacher/:teacherId', async (req, res) => {
       const studentSummaries = courseStudents.map((student) => {
         const stats = byStudent.get(student._id.toString()) || { present: 0, late: 0, excused: 0, absent: 0 };
         const attended = stats.present + stats.late;
-        const missed = Math.max(stats.absent, totalSessions - attended - stats.excused);
+        const missed = Math.max(stats.absent, Math.max(0, totalSessions - attended - stats.excused));
         const rate = totalSessions > 0 ? Math.round((attended / totalSessions) * 100) : attended > 0 ? 100 : 0;
         courseAttendedSum += attended;
 
@@ -935,8 +1101,80 @@ router.get('/teacher/:teacherId', async (req, res) => {
       });
     }
 
+    // Also include attendance directly recorded by this teacher without a linked course (general sessions)
+    const courseIdSet = new Set(courses.map((c) => c._id.toString()));
+    const directSessionAtt = attendances.filter(
+      (a) => !a.course || !courseIdSet.has(a.course.toString())
+    );
+    if (directSessionAtt.length > 0) {
+      const distinctDirectSessions = new Set(
+        directSessionAtt
+          .map((a) => (a.sessionId ? a.sessionId.toString() : toEthiopianDateKey(a.date)))
+          .filter(Boolean)
+      );
+      const directTotalSessions = distinctDirectSessions.size;
+      const byStudentDirect = new Map();
+      for (const a of directSessionAtt) {
+        const sObj = a.student;
+        const sId = (sObj?._id || a.student)?.toString();
+        if (!sId) continue;
+        if (!byStudentDirect.has(sId)) {
+          byStudentDirect.set(sId, {
+            studentId: sId,
+            studentCustomId: sObj?.studentId || '—',
+            studentName: sObj ? getStudentFullName(sObj) : (a.studentName || 'ተማሪ'),
+            grade: sObj?.grade || sObj?.batch || a.grade || '—',
+            present: 0,
+            late: 0,
+            excused: 0,
+            absent: 0,
+          });
+        }
+        const e = byStudentDirect.get(sId);
+        if (a.status === 'Present') e.present++;
+        else if (a.status === 'Late') e.late++;
+        else if (a.status === 'Excused') e.excused++;
+        else if (a.status === 'Absent') e.absent++;
+      }
+
+      let directAttSum = 0;
+      const directStudentSummaries = Array.from(byStudentDirect.values()).map((st) => {
+        const attended = st.present + st.late;
+        const total = Math.max(directTotalSessions, st.present + st.late + st.excused + st.absent);
+        const missed = Math.max(st.absent, Math.max(0, total - attended - st.excused));
+        const rate = total > 0 ? Math.round((attended / total) * 100) : 0;
+        directAttSum += attended;
+        return {
+          ...st,
+          attended,
+          missed,
+          totalSessions: total,
+          rate,
+          isAtRisk: total > 0 && rate < 75,
+        };
+      });
+
+      const directAvgRate =
+        directStudentSummaries.length > 0 && directTotalSessions > 0
+          ? Math.round((directAttSum / (directStudentSummaries.length * directTotalSessions)) * 100)
+          : 0;
+
+      grandTotalStudents += directStudentSummaries.length;
+      coursesData.push({
+        courseId: 'direct-sessions',
+        courseName: 'ቀጥተኛ የክፍለ-ጊዜ መገኘት (Direct Sessions Taken)',
+        courseCode: 'SESSION',
+        grade: 'አጠቃላይ',
+        totalSessions: directTotalSessions,
+        enrolledCount: directStudentSummaries.length,
+        averageRate: directAvgRate,
+        students: directStudentSummaries,
+      });
+    }
+
     res.json({
       success: true,
+      filters: { startDate: startDate || null, endDate: endDate || null },
       teacher: {
         _id: teacherUser?._id || teacherDoc?._id,
         fullName: teacherUser?.fullName || teacherDoc?.fullName || 'መምህር',
@@ -944,7 +1182,7 @@ router.get('/teacher/:teacherId', async (req, res) => {
         phone: teacherUser?.phone || teacherDoc?.phone || '—',
       },
       summary: {
-        totalCourses: courses.length,
+        totalCourses: coursesData.length,
         totalStudents: grandTotalStudents,
       },
       courses: coursesData,
@@ -955,31 +1193,24 @@ router.get('/teacher/:teacherId', async (req, res) => {
   }
 });
 
-// ---------- 5. By Date Report (Deduplicated & Enriched) ----------
+// ---------- 5. By Date Report (Deduplicated, Ethiopian Timezone & Enriched) ----------
 router.get('/date', async (req, res) => {
   try {
     const { date, shift, grade } = req.query;
     const effectiveDate = date || getEthiopianTimeInfo().dateString;
 
-    const startOfDay = new Date(effectiveDate);
-    startOfDay.setHours(0, 0, 0, 0);
-    const endOfDay = new Date(effectiveDate);
-    endOfDay.setHours(23, 59, 59, 999);
+    const query = { ...buildDateRangeFilter(effectiveDate, effectiveDate) };
 
-    const query = { date: { $gte: startOfDay, $lte: endOfDay } };
-
-    if (shift && shift !== 'all') {
-      if (shift === 'night') query.shift = { $in: ['night', 'Night', 'የማታ', 'ማታ'] };
-      else if (shift === 'weekend' || shift === 'day') query.shift = { $nin: ['night', 'Night', 'የማታ', 'ማታ'] };
-      else query.shift = shift;
+    const shiftFilter = buildShiftFilter(shift);
+    if (shiftFilter) {
+      query.shift = shiftFilter;
     }
 
     if (grade && grade !== 'all') {
-      const num = grade.match(/\d+/);
-      const gradeRegex = num
-        ? new RegExp(`(${num[0]}|${escapeRegex(grade)})`, 'i')
-        : new RegExp(escapeRegex(grade), 'i');
-      query.$or = [{ grade: gradeRegex }, { batch: gradeRegex }];
+      const gradeRegex = buildGradeRegex(grade);
+      if (gradeRegex) {
+        query.$or = [{ grade: gradeRegex }, { batch: gradeRegex }];
+      }
     }
 
     const rawRecords = await Attendance.find(query)

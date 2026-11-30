@@ -75,37 +75,37 @@ const About = () => {
                 <div className="relative aspect-4/3 rounded-2xl overflow-hidden shadow-md border border-blue-400/40 mt-4">
                   <Image
                     src="/church-photos/photo2.png"
-                    alt="የቅዳሴ አገልግሎት"
+                    alt="የየሰንበት ት/ቤት መዘምራን"
                     fill
                     sizes="(max-width: 1024px) 50vw, 20vw"
                     className="object-cover hover:scale-105 transition-transform duration-300"
                   />
                   <span className="absolute bottom-1.5 left-1.5 bg-slate-950/70 text-[9px] text-white px-2 py-0.5 rounded-md backdrop-blur-xs font-bold">
-                    {t('liturgyLabel', 'ቅዳሴና አገልግሎት')}
+                    {t('liturgyLabel', 'የሰንበት ት/ቤቱ መዘምራን')}
                   </span>
                 </div>
                 <div className="relative aspect-4/3 rounded-2xl overflow-hidden shadow-md border border-amber-400/40">
                   <Image
                     src="/church-photos/photo3.png"
-                    alt="የትምህርት ክፍል"
+                    alt="የሰንበት ት/ቤቱ መዘምራን"
                     fill
                     sizes="(max-width: 1024px) 50vw, 20vw"
                     className="object-cover hover:scale-105 transition-transform duration-300"
                   />
                   <span className="absolute bottom-1.5 left-1.5 bg-slate-950/70 text-[9px] text-white px-2 py-0.5 rounded-md backdrop-blur-xs font-bold">
-                    {t('classroomsLabel', 'የተማሪዎች ክፍል')}
+                    {t('classroomsLabel', 'የሰንበት ት/ቤቱ መዘምራን')}
                   </span>
                 </div>
                 <div className="relative aspect-4/3 rounded-2xl overflow-hidden shadow-md border border-blue-400/40 mt-4">
                   <Image
                     src="/church-photos/photo4.png"
-                    alt="የበዓል አከባበር"
+                    alt="የልጆች ምርቃት"
                     fill
                     sizes="(max-width: 1024px) 50vw, 20vw"
                     className="object-cover hover:scale-105 transition-transform duration-300"
                   />
                   <span className="absolute bottom-1.5 left-1.5 bg-slate-950/70 text-[9px] text-white px-2 py-0.5 rounded-md backdrop-blur-xs font-bold">
-                    {t('holidaysLabel', 'በዓላትና ኅብረት')}
+                    {t('holidaysLabel', 'የልጆች ምርቃት')}
                   </span>
                 </div>
               </div>
@@ -278,23 +278,23 @@ const About = () => {
                 <div className="relative aspect-16/10 w-full overflow-hidden">
                   <Image
                     src="/church-photos/photo10.png"
-                    alt="የሕፃናት ክፍል"
+                    alt="መድኃኒዓለም ቤተክርስቲያን"
                     fill
                     sizes="(max-width: 640px) 100vw, 33vw"
                     className="object-cover"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-transparent to-transparent" />
                   <span className="absolute bottom-2 left-3 text-xs font-bold text-white">
-                    {isAmharic ? 'የሕፃናት መርሃ ግብር' : 'Children Program'}
+                    {isAmharic ? 'መድኃኒዓለም ቤተክርስቲያን' : 'Children Program'}
                   </span>
                 </div>
                 <div className="p-5 space-y-2">
                   <h3 className="font-bold text-lg text-[#1657b8] dark:text-blue-400">
-                    {isAmharic ? 'የሕፃናት ክፍል' : 'Children Ministry'}
+                    {isAmharic ? 'የመድኃኒዓለም ቤተክርስቲያን' : 'Children Ministry'}
                   </h3>
                   <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                     {isAmharic
-                      ? 'ለህፃናት ተስማሚ በሆኑ የመዝሙር፣ የቅዱሳን ታሪክ እና የስዕል ትምህርቶች የታጀበ መርሃ ግብር።'
+                      ? 'መድኃኒዓለም ቤተክርስቲያን'
                       : 'Age-appropriate lessons in hymns, stories of holy saints, spiritual drawing, and Christian values.'}
                   </p>
                 </div>
@@ -305,19 +305,19 @@ const About = () => {
                 <div className="relative aspect-16/10 w-full overflow-hidden">
                   <Image
                     src="/church-photos/photo7.png"
-                    alt="የወጣቶች ክፍል"
+                    alt="የደብሩ አስተዳዳሪ ቡራኬ ሲሰጡ"
                     fill
                     sizes="(max-width: 640px) 100vw, 33vw"
                     className="object-cover"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-transparent to-transparent" />
                   <span className="absolute bottom-2 left-3 text-xs font-bold text-white">
-                    {isAmharic ? 'የወጣቶች መርሃ ግብር' : 'Youth Program'}
+                    {isAmharic ? 'የደብሩ አስተዳዳሪ ቡራኬ ሲሰጡ' : 'Youth Program'}
                   </span>
                 </div>
                 <div className="p-5 space-y-2">
                   <h3 className="font-bold text-lg text-[#1657b8] dark:text-blue-400">
-                    {isAmharic ? 'የወጣቶች ክፍል' : 'Youth Ministry'}
+                    {isAmharic ? 'የደብሩ አስተዳዳሪ ቡራኬ ሲሰጡ' : 'Youth Ministry'}
                   </h3>
                   <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                     {isAmharic
@@ -332,19 +332,19 @@ const About = () => {
                 <div className="relative aspect-16/10 w-full overflow-hidden">
                   <Image
                     src="/church-photos/photo5.png"
-                    alt="የአዋቂዎች ክፍል"
+                    alt="የየሰንበት ትምህርት ቤቱ መዘምራን"
                     fill
                     sizes="(max-width: 640px) 100vw, 33vw"
                     className="object-cover"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-transparent to-transparent" />
                   <span className="absolute bottom-2 left-3 text-xs font-bold text-white">
-                    {isAmharic ? 'የአዋቂዎች መርሃ ግብር' : 'Adult Program'}
+                    {isAmharic ? 'የሰንበት ትምህርት ቤቱ መዘምራን' : 'Adult Program'}
                   </span>
                 </div>
                 <div className="p-5 space-y-2">
                   <h3 className="font-bold text-lg text-[#1657b8] dark:text-blue-400">
-                    {isAmharic ? 'የአዋቂዎች ክፍል' : 'Adult Ministry'}
+                    {isAmharic ? 'የሰንበት ትምህርት ቤቱ መዘምራን' : 'Adult Ministry'}
                   </h3>
                   <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                     {isAmharic

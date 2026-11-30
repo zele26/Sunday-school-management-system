@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import * as XLSX from 'xlsx';
 import {
@@ -124,14 +124,34 @@ const getModeBadge = (studentType, shift) => {
   );
 };
 
+const STATUS_BILINGUAL = {
+  Present: 'ተገኝቷል (Present)',
+  Late: 'አርፍዷል (Late)',
+  Excused: 'በፈቃድ (Excused)',
+  Absent: 'አልተገኘም (Absent)',
+};
+
+const isNightShiftValue = (val) => {
+  const s = String(val || '').toLowerCase().trim();
+  return s === 'night' || s === 'የማታ' || s === 'ማታ';
+};
+
+const toEatDateKey = (dateVal) => {
+  if (!dateVal) return '';
+  const d = new Date(dateVal);
+  if (Number.isNaN(d.getTime())) return '';
+  return new Date(d.getTime() + 3 * 60 * 60 * 1000).toISOString().split('T')[0];
+};
+
 const downloadCSV = (rows, filename = 'attendance-report.csv') => {
   if (!rows.length) return;
   const headers = [
+    'የተማሪ መለያ',
     'ተማሪ',
     'የምዝገባ ዓይነት',
     'ፈረቃ',
     'ክፍል',
-    'ኮርስ',
+    'ክፍለ-ጊዜ / ኮርስ',
     'መምህር',
     'ቀን',
     'የመግቢያ ሰዓት',
@@ -145,18 +165,20 @@ const downloadCSV = (rows, filename = 'attendance-report.csv') => {
     const studentType = r.studentType || r.student?.studentType || 'regular';
     const shift = r.shift || r.student?.shift || (studentType === 'distance' ? '-' : 'weekend');
     const noteText = (r.excuseReason || r.note || '').replace(/"/g, '""');
+    const studentCustomId = r.student?.studentId || r.studentId || '—';
 
     csvRows.push(
       [
+        `"${studentCustomId}"`,
         `"${r.studentName || r.student?.fullName || [r.student?.firstName, r.student?.middleName, r.student?.lastName].filter(Boolean).join(' ') || ''}"`,
         `"${studentType === 'distance' ? 'የርቀት' : 'መደበኛ'}"`,
-        `"${shift === 'night' ? 'የማታ' : shift === 'weekend' ? 'የቀን / ቅዳሜና እሁድ' : '-'}"`,
-        `"${formatGradeAmharic(r.grade || r.student?.grade)}"`,
-        `"${r.courseName || r.course?.name || r.sessionId?.title || r.session || 'አጠቃላይ'}"`,
+        `"${isNightShiftValue(shift) ? 'የማታ' : studentType === 'distance' ? '-' : 'የቀን / ቅዳሜና እሁድ'}"`,
+        `"${formatGradeAmharic(r.grade || r.student?.grade || r.student?.batch)}"`,
+        `"${r.sessionId?.title || r.session || r.courseName || r.course?.name || 'አጠቃላይ'}"`,
         `"${r.teacherName || r.teacher?.fullName || '—'}"`,
         `"${formatEthiopianDate(r.date)}"`,
         `"${r.checkInTime ? new Date(r.checkInTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '-'}"`,
-        `"${r.status || ''}"`,
+        `"${STATUS_BILINGUAL[r.status] || r.status || ''}"`,
         `"${noteText}"`,
         `"${r.academicYear || ''}"`,
         `"${r.semester || ''}"`,
@@ -190,7 +212,7 @@ const AttendanceReports = () => {
 
   const { data: courses = [] } = useCourses();
   const { data: teachers = [] } = useTeachers();
-  const { data: records = [], isLoading, isFetching, refetch } = useAttendanceReport(filters);
+  const { data: records = [], isLoading, isFetching, isError, error, refetch } = useAttendanceReport(filters);
   const updateAttendanceMutation = useUpdateAttendance();
   const deleteAttendanceMutation = useDeleteAttendance();
 
@@ -199,6 +221,36 @@ const AttendanceReports = () => {
   const [editStatus, setEditStatus] = useState('Present');
   const [editNote, setEditNote] = useState('');
   const [sendingTelegram, setSendingTelegram] = useState(false);
+  const [sendingDmId, setSendingDmId] = useState(null);
+
+  const handleSendAtRiskDm = async (studentItem, e) => {
+    e?.stopPropagation?.();
+    if (!studentItem?.id) return;
+    setSendingDmId(studentItem.id);
+    try {
+      const dmText =
+        `🔔 *የተገኝነት ማሳሰቢያ (Attendance Reminder)*\n\n` +
+        `ሰላም *${studentItem.name}*፣\n` +
+        `በተክለ ሳዊሮስ ሰንበት ትምህርት ቤት የቅርብ ጊዜ የመገኘት ምጣኔዎ *${studentItem.rate}%* (❌ ${studentItem.absent} ቀሪ) ሆኗል።\n\n` +
+        `እባክዎ በመደበኛነት በክፍል እንዲገኙ ወይም አስቸኳይ ችግር ካለ ለክፍል መምህርዎ እንዲያሳውቁ በፍቅር እናሳስባለን። 🕊️`;
+
+      const res = await apiFetch('/api/telegram/send-student-dm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ studentId: studentItem.id, message: dmText }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success) {
+        toast.success(json.message || `ለ ${studentItem.name} የቴሌግራም ማሳሰቢያ ተልኳል!`);
+      } else {
+        toast.warning(json.message || 'ተማሪው የቴሌግራም ቦት አላገናኘም።');
+      }
+    } catch {
+      toast.error('ማሳሰቢያውን መላክ አልተቻለም።');
+    } finally {
+      setSendingDmId(null);
+    }
+  };
 
   const exportAttendanceToExcel = (rowsToExport) => {
     try {
@@ -269,11 +321,11 @@ const AttendanceReports = () => {
     }
   };
 
-  const handleOpenEdit = (record) => {
+  const handleOpenEdit = useCallback((record) => {
     setEditingRecord(record);
     setEditStatus(record.status || 'Present');
     setEditNote(record.excuseReason || record.note || '');
-  };
+  }, []);
 
   const handleSaveEdit = async () => {
     if (!editingRecord) return;
@@ -291,7 +343,7 @@ const AttendanceReports = () => {
     }
   };
 
-  const handleDeleteRecord = async (record) => {
+  const handleDeleteRecord = useCallback(async (record) => {
     const name = record.studentName || record.student?.fullName || 'ተማሪ';
     if (!window.confirm(`የ${name} የመገኘት መዝገብን መሰረዝ እርግጠኛ ነዎት?`)) return;
     try {
@@ -300,7 +352,7 @@ const AttendanceReports = () => {
     } catch (err) {
       toast.error(err.message || 'መሰረዝ አልተቻለም');
     }
-  };
+  }, [deleteAttendanceMutation]);
 
   // Available courses cascaded by selected grade/studentType
   const availableCoursesForFilter = useMemo(() => {
@@ -376,18 +428,23 @@ const AttendanceReports = () => {
     }
   };
 
-  // Filter in memory by search query if term is provided
+  // Filter in memory by search query, studentType & shift (consistent with backend)
   const filteredRecords = useMemo(() => {
     return records.filter((r) => {
-      const studentType = r.studentType || r.student?.studentType || 'regular';
-      const shift = r.shift || r.student?.shift || '';
+      const studentType = (r.studentType || r.student?.studentType || 'regular').toLowerCase();
+      const shiftRaw = r.shift || r.student?.shift || '';
+      const isNight = isNightShiftValue(shiftRaw);
 
       // Check studentType filter in memory as safeguard
-      if (filters.studentType && studentType.toLowerCase() !== filters.studentType.toLowerCase()) {
+      if (filters.studentType && studentType !== filters.studentType.toLowerCase()) {
         return false;
       }
-      // Check shift filter
-      if (filters.studentType === 'regular' && filters.shift && shift.toLowerCase() !== filters.shift.toLowerCase()) {
+      // Check shift filter even when studentType is '' (All)
+      if (filters.shift && studentType !== 'distance') {
+        const wantNight = isNightShiftValue(filters.shift);
+        if (wantNight && !isNight) return false;
+        if (!wantNight && isNight) return false;
+      } else if (filters.shift && studentType === 'distance') {
         return false;
       }
 
@@ -395,8 +452,8 @@ const AttendanceReports = () => {
       if (!filters.search.trim()) return true;
       const term = filters.search.toLowerCase();
       const studentName = (r.studentName || r.student?.fullName || [r.student?.firstName, r.student?.middleName, r.student?.lastName].filter(Boolean).join(' ') || '').toLowerCase();
-      const studentId = (r.studentId || r.student?.studentId || '').toLowerCase();
-      const courseName = (r.courseName || r.course?.name || '').toLowerCase();
+      const studentId = (r.student?.studentId || r.studentId || '').toLowerCase();
+      const courseName = (r.sessionId?.title || r.session || r.courseName || r.course?.name || '').toLowerCase();
       return studentName.includes(term) || studentId.includes(term) || courseName.includes(term);
     });
   }, [records, filters.studentType, filters.shift, filters.search]);
@@ -407,23 +464,50 @@ const AttendanceReports = () => {
   const lateCount = filteredRecords.filter((r) => r.status === 'Late').length;
   const excusedCount = filteredRecords.filter((r) => r.status === 'Excused').length;
   const absentCount = filteredRecords.filter((r) => r.status === 'Absent').length;
-  const regularCount = filteredRecords.filter((r) => (r.studentType || r.student?.studentType || 'regular') === 'regular').length;
-  const distanceCount = filteredRecords.filter((r) => (r.studentType || r.student?.studentType) === 'distance').length;
+  const regularCount = filteredRecords.filter((r) => (r.studentType || r.student?.studentType || 'regular').toLowerCase() !== 'distance').length;
+  const distanceCount = totalCount - regularCount;
   const attendanceRate = totalCount > 0 ? Math.round(((presentCount + lateCount) / totalCount) * 100) : 0;
   const onTimeRate = totalCount > 0 ? Math.round((presentCount / totalCount) * 100) : 0;
 
-  // Class-by-Class Comparative Analytics
+  // Accurate Shift & Program Comparison (Attended vs Total & Rate %)
+  const shiftStats = useMemo(() => {
+    const calc = (list) => {
+      const total = list.length;
+      const attended = list.filter((r) => r.status === 'Present' || r.status === 'Late').length;
+      const absent = list.filter((r) => r.status === 'Absent').length;
+      return { total, attended, absent, rate: total > 0 ? Math.round((attended / total) * 100) : 0 };
+    };
+    const regularRecs = filteredRecords.filter((r) => (r.studentType || r.student?.studentType || 'regular').toLowerCase() !== 'distance');
+    const dayRecs = regularRecs.filter((r) => !isNightShiftValue(r.shift || r.student?.shift));
+    const nightRecs = regularRecs.filter((r) => isNightShiftValue(r.shift || r.student?.shift));
+    const distRecs = filteredRecords.filter((r) => (r.studentType || r.student?.studentType || '').toLowerCase() === 'distance');
+    return { day: calc(dayRecs), night: calc(nightRecs), distance: calc(distRecs) };
+  }, [filteredRecords]);
+
+  // Class-by-Class Comparative Analytics (includes any extra grades/batches dynamically)
   const gradeAnalytics = useMemo(() => {
-    const gradesList = ['Grade 7', 'Grade 8', 'Grade 9', 'Grade 10', 'Grade 11', 'Grade 12', 'Batch 1', 'Batch 2'];
+    const norm = (str) => {
+      const clean = String(str || '').trim();
+      const m = clean.match(/\d+/);
+      if (m) return (clean.toLowerCase().includes('batch') || clean.includes('ዙር')) ? `batch_${m[0]}` : `grade_${m[0]}`;
+      return clean.toLowerCase().replace(/\s+/g, '');
+    };
+    const baseGrades = ['Grade 7', 'Grade 8', 'Grade 9', 'Grade 10', 'Grade 11', 'Grade 12', 'Batch 1', 'Batch 2'];
+    const seenNorms = new Set(baseGrades.map(norm));
+    const gradesList = [...baseGrades];
+    filteredRecords.forEach((r) => {
+      const raw = r.grade || r.student?.grade || r.student?.batch || '';
+      if (raw && !seenNorms.has(norm(raw))) {
+        seenNorms.add(norm(raw));
+        gradesList.push(raw);
+      }
+    });
+
     return gradesList.map((g) => {
-      const norm = (str) => {
-        const m = str.match(/\d+/);
-        if (m) return (str.toLowerCase().includes('batch') || str.includes('ዙር')) ? `batch_${m[0]}` : `grade_${m[0]}`;
-        return str.toLowerCase().replace(/\s+/g, '');
-      };
+      const targetNorm = norm(g);
       const classRecords = filteredRecords.filter((r) => {
-        const rGrade = r.grade || r.student?.grade || '';
-        return norm(rGrade) === norm(g);
+        const rGrade = r.grade || r.student?.grade || r.student?.batch || '';
+        return norm(rGrade) === targetNorm;
       });
       const total = classRecords.length;
       const present = classRecords.filter((r) => r.status === 'Present').length;
@@ -444,12 +528,13 @@ const AttendanceReports = () => {
     });
   }, [filteredRecords]);
 
-  // Daily Trend Analytics (Last 14 active dates)
+  // Daily Trend Analytics (Last 14 active dates in Ethiopian UTC+3 timezone)
   const dailyTrendInFilter = useMemo(() => {
     const map = new Map();
     for (const r of filteredRecords) {
       if (!r.date) continue;
-      const dKey = new Date(r.date).toISOString().split('T')[0];
+      const dKey = toEatDateKey(r.date);
+      if (!dKey) continue;
       if (!map.has(dKey)) {
         map.set(dKey, { date: dKey, total: 0, present: 0, late: 0, excused: 0, absent: 0 });
       }
@@ -546,9 +631,9 @@ const AttendanceReports = () => {
       },
       {
         accessorKey: 'courseName',
-        header: ({ column }) => <DataTableColumnHeader column={column} title="ኮርስ" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="ክፍለ-ጊዜ / ኮርስ" />,
         cell: ({ row }) => {
-          const course = row.original.courseName || row.original.course?.name;
+          const course = row.original.sessionId?.title || row.original.session || row.original.courseName || row.original.course?.name;
           return (
             <span className="font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
               <BookOpen className="w-3.5 h-3.5 text-[#1657b8] dark:text-amber-400 shrink-0" />
@@ -629,7 +714,7 @@ const AttendanceReports = () => {
         },
       },
     ],
-    []
+    [handleOpenEdit, handleDeleteRecord]
   );
 
   return (
@@ -1138,6 +1223,20 @@ const AttendanceReports = () => {
         </div>
       </div>
 
+      {/* Error Alert Banner if Report Fetch Failed */}
+      {isError && (
+        <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-rose-700 dark:text-rose-300 text-xs font-bold">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>የመገኘት መረጃውን ከሰርቨር ማምጣት አልተቻለም ({error?.message || 'Network error'})</span>
+          </div>
+          <Button variant="outline" size="sm" onClick={() => refetch()} className="gap-1.5 text-xs shrink-0">
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>እንደገና ሞክር</span>
+          </Button>
+        </div>
+      )}
+
       {/* 🌟 5. Tab Content 1: Detailed Table View */}
       {activeViewTab === 'table' && (
         <Card variant="default" padding="none" className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden rounded-3xl">
@@ -1262,16 +1361,18 @@ const AttendanceReports = () => {
               <span>የመማሪያ ፈረቃ ንጽጽር (Day vs Night Shift)</span>
             </h3>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="p-4 rounded-2xl bg-amber-50/60 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/50 space-y-1">
                 <span className="text-xs font-bold text-amber-800 dark:text-amber-300 flex items-center gap-1">
                   <Sun className="w-3.5 h-3.5 text-amber-500" />
                   <span>የቀን / ቅዳሜና እሁድ</span>
                 </span>
                 <p className="text-2xl font-black text-amber-900 dark:text-amber-100">
-                  {filteredRecords.filter((r) => (r.shift || r.student?.shift) !== 'night').length}
+                  {shiftStats.day.rate}%
                 </p>
-                <p className="text-[11px] text-slate-500">የተገኙ መደበኛ ተማሪዎች</p>
+                <p className="text-[11px] text-slate-500">
+                  ✅ {shiftStats.day.attended} / {shiftStats.day.total} ተገኝተዋል (❌ {shiftStats.day.absent})
+                </p>
               </div>
 
               <div className="p-4 rounded-2xl bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/50 space-y-1">
@@ -1280,9 +1381,24 @@ const AttendanceReports = () => {
                   <span>የማታ ፈረቃ</span>
                 </span>
                 <p className="text-2xl font-black text-indigo-900 dark:text-indigo-100">
-                  {filteredRecords.filter((r) => (r.shift || r.student?.shift) === 'night').length}
+                  {shiftStats.night.rate}%
                 </p>
-                <p className="text-[11px] text-slate-500">የተገኙ የማታ ተማሪዎች</p>
+                <p className="text-[11px] text-slate-500">
+                  ✅ {shiftStats.night.attended} / {shiftStats.night.total} ተገኝተዋል (❌ {shiftStats.night.absent})
+                </p>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-sky-50/60 dark:bg-sky-950/30 border border-sky-200/80 dark:border-sky-800/50 space-y-1">
+                <span className="text-xs font-bold text-sky-800 dark:text-sky-300 flex items-center gap-1">
+                  <Globe className="w-3.5 h-3.5 text-sky-500" />
+                  <span>የርቀት ትምህርት</span>
+                </span>
+                <p className="text-2xl font-black text-sky-900 dark:text-sky-100">
+                  {shiftStats.distance.rate}%
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  ✅ {shiftStats.distance.attended} / {shiftStats.distance.total} ተገኝተዋል (❌ {shiftStats.distance.absent})
+                </p>
               </div>
             </div>
           </Card>
@@ -1372,25 +1488,35 @@ const AttendanceReports = () => {
             ) : (
               <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
                 {atRiskStudentsInFilter.slice(0, 15).map((s) => (
-                  <button
+                  <div
                     key={s.id}
-                    type="button"
                     onClick={() => {
                       setFilters((prev) => ({ ...prev, search: s.name }));
                       setActiveViewTab('table');
                     }}
-                    className="w-full flex items-center justify-between p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors text-left cursor-pointer"
+                    className="w-full flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors text-left cursor-pointer"
                   >
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{s.name}</p>
                       <p className="text-[10px] text-slate-500">
                         {formatGradeAmharic(s.grade)} • መለያ: {s.studentCustomId} • ❌ {s.absent} ቀሪ
                       </p>
                     </div>
-                    <span className="text-xs font-black text-rose-600 dark:text-rose-400 bg-rose-100 dark:bg-rose-950/60 px-2 py-0.5 rounded-full shrink-0 ml-2">
-                      {s.rate}%
-                    </span>
-                  </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-xs font-black text-rose-600 dark:text-rose-400 bg-rose-100 dark:bg-rose-950/60 px-2 py-0.5 rounded-full">
+                        {s.rate}%
+                      </span>
+                      <button
+                        type="button"
+                        disabled={sendingDmId === s.id}
+                        onClick={(e) => handleSendAtRiskDm(s, e)}
+                        title="በቴሌግራም ማሳሰቢያ ላክ"
+                        className="p-1.5 rounded-lg bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 hover:bg-sky-200 dark:hover:bg-sky-900 transition-colors disabled:opacity-50 cursor-pointer"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
                 ))}
               </div>
             )}

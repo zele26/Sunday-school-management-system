@@ -93,7 +93,7 @@ const TeacherAttendance = () => {
         params.append('shift', normalizeCourseShift(selectedCourse.shift));
       }
 
-      const res = await apiFetch(`/api/admin/attendance/roster?${params.toString()}`);
+      const res = await apiFetch(`/api/education/attendance/roster?${params.toString()}`);
       if (res.ok) {
         const data = await res.json();
         const list = data.roster || [];
@@ -134,7 +134,7 @@ const TeacherAttendance = () => {
     }));
 
     try {
-      const res = await apiFetch('/api/admin/attendance/bulk', {
+      const res = await apiFetch('/api/education/attendance/bulk', {
         method: 'POST',
         body: JSON.stringify({
           records: recordsPayload,
@@ -175,7 +175,7 @@ const TeacherAttendance = () => {
             : normalizeCourseShift(selectedCourse?.shift),
       };
 
-      const res = await apiFetch('/api/admin/attendance/mark-unscanned-absent', {
+      const res = await apiFetch('/api/education/attendance/mark-unscanned-absent', {
         method: 'POST',
         body: JSON.stringify(payload),
       });

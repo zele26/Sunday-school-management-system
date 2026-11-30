@@ -647,15 +647,22 @@ const ReportsManagement = () => {
     setIsEditingSessions(false);
     setData((prev) => {
       if (!prev || !prev.students) return prev;
+      let totalAbsent = 0;
+      let atRiskCount = 0;
       const updatedStudents = prev.students.map((s) => {
         const overallSessions = num;
-        const missed = Math.max(0, overallSessions - s.attended - s.excused);
+        const missed = Math.max(0, overallSessions - s.attended - (s.excused || 0));
         const overallRate = overallSessions > 0 ? Math.round((s.attended / overallSessions) * 100) : 0;
+        const isAtRisk = overallSessions > 0 && overallRate < 75;
+        totalAbsent += missed;
+        if (isAtRisk) atRiskCount++;
         return {
           ...s,
+          absent: missed,
           overallSessions,
           overallMissed: missed,
           overallRate,
+          isAtRisk,
           level: overallRate >= 75 ? 'ከፍተኛ' : overallRate >= 50 ? 'መካከለኛ' : 'ዝቅተኛ',
         };
       });
@@ -669,6 +676,8 @@ const ReportsManagement = () => {
           ...prev.summary,
           totalSessions: num,
           isManuallyAdjusted: true,
+          totalAbsent,
+          atRiskCount,
           averageRate,
         },
         students: updatedStudents,
@@ -702,6 +711,21 @@ const ReportsManagement = () => {
       }
     };
     fetchDropdowns();
+    // Auto-load Overview Report on first mount so admin sees immediate analytics
+    (async () => {
+      setLoading(true);
+      try {
+        const res = await apiFetch('/api/admin/reports/overview?threshold=75');
+        if (res.ok) {
+          const overviewData = await res.json();
+          setData(overviewData);
+        }
+      } catch (err) {
+        console.warn('Initial overview load notice:', err);
+      } finally {
+        setLoading(false);
+      }
+    })();
   }, []);
 
   const fetchReport = async () => {
@@ -743,7 +767,7 @@ const ReportsManagement = () => {
           break;
         }
         case 'grade': {
-          if (!selectedGrade) {
+          if (!selectedGrade || selectedGrade === 'all') {
             toast.error('እባክዎ የክፍል ደረጃ ይምረጡ');
             setLoading(false);
             return;
@@ -773,14 +797,19 @@ const ReportsManagement = () => {
           url = `/api/admin/reports/course/${selectedCourse}${q}`;
           break;
         }
-        case 'teacher':
+        case 'teacher': {
           if (!selectedTeacher) {
             toast.error('እባክዎ መምህር ይምረጡ');
             setLoading(false);
             return;
           }
-          url = `/api/admin/reports/teacher/${selectedTeacher}`;
+          const params = new URLSearchParams();
+          if (startDate) params.append('startDate', startDate);
+          if (endDate) params.append('endDate', endDate);
+          const q = params.toString() ? `?${params.toString()}` : '';
+          url = `/api/admin/reports/teacher/${selectedTeacher}${q}`;
           break;
+        }
         case 'date': {
           if (!selectedDate) {
             toast.error('እባክዎ ቀን ይምረጡ');
@@ -1042,9 +1071,30 @@ const ReportsManagement = () => {
                       <td className="py-3 px-4 text-xs text-muted">{h.teacherName || '—'}</td>
                       <td className="py-3 px-4 text-xs text-muted">{h.shift || '—'}</td>
                       <td className="py-3 px-4 text-center">
-                        <Badge variant="success">
-                          <CheckCircle2 className="w-3 h-3 mr-1" /> {h.status || 'Present'}
-                        </Badge>
+                        {(() => {
+                          const st = h.status || 'Present';
+                          const cfg =
+                            st === 'Present'
+                              ? { variant: 'success', label: 'ተገኝቷል (Present)', Icon: CheckCircle2 }
+                              : st === 'Late'
+                              ? { variant: 'warning', label: 'ዘግይቷል (Late)', Icon: Clock }
+                              : st === 'Excused'
+                              ? { variant: 'info', label: 'በፈቃድ (Excused)', Icon: AlertTriangle }
+                              : { variant: 'danger', label: 'ቀሪ (Absent)', Icon: XCircle };
+                          const StatusIcon = cfg.Icon;
+                          return (
+                            <div className="inline-flex flex-col items-center gap-0.5">
+                              <Badge variant={cfg.variant}>
+                                <StatusIcon className="w-3 h-3 mr-1" /> {cfg.label}
+                              </Badge>
+                              {h.note && (
+                                <span className="text-[10px] text-muted max-w-[160px] truncate" title={h.note}>
+                                  📝 {h.note}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
                     </tr>
                   ))
@@ -1093,7 +1143,7 @@ const ReportsManagement = () => {
         </div>
 
         {/* Summary KPI Cards */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
           <Card className="p-4 bg-surface-card border-subtle">
             <span className="text-xs text-muted font-medium flex items-center gap-1.5">
               <Users className="w-3.5 h-3.5 text-blue-500" /> አጠቃላይ ተማሪዎች
@@ -1179,6 +1229,20 @@ const ReportsManagement = () => {
             )}
           </Card>
           <Card className="p-4 bg-surface-card border-subtle">
+            <span className="text-xs text-rose-600 dark:text-rose-400 font-medium flex items-center gap-1.5">
+              <XCircle className="w-3.5 h-3.5" /> ቀሪ / በፈቃድ
+            </span>
+            <div className="text-2xl font-black text-rose-600 dark:text-rose-400 mt-2">
+              {summary.totalAbsent ?? 0}
+            </div>
+            {(summary.totalExcused > 0 || summary.atRiskCount > 0) && (
+              <span className="text-[10px] text-muted font-bold block mt-1">
+                {summary.totalExcused > 0 ? `🔵 ${summary.totalExcused} በፈቃድ ` : ''}
+                {summary.atRiskCount > 0 ? `• ⚠️ ${summary.atRiskCount} ዝቅተኛ` : ''}
+              </span>
+            )}
+          </Card>
+          <Card className="p-4 bg-surface-card border-subtle">
             <span className="text-xs text-amber-500 font-medium flex items-center gap-1.5">
               <TrendingUp className="w-3.5 h-3.5" /> አማካይ የመገኘት ምጣኔ
             </span>
@@ -1187,6 +1251,34 @@ const ReportsManagement = () => {
             </div>
           </Card>
         </div>
+
+        {/* Recent Class Sessions Held for this Grade */}
+        {Array.isArray(data.sessions) && data.sessions.length > 0 && (
+          <Card className="p-5 space-y-3">
+            <h4 className="font-bold text-sm text-main flex items-center gap-2">
+              <Calendar className="w-4 h-4 text-indigo-500" /> የተካሄዱ የክፍል ክፍለ-ጊዜያት ({data.sessions.length})
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {data.sessions.slice(0, 9).map((cs) => (
+                <div
+                  key={cs._id}
+                  className="p-3 rounded-xl bg-surface-page/70 border border-subtle flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="font-bold text-main truncate">{cs.title || formatGradeAmharic(grade)}</p>
+                    <p className="text-[11px] text-muted">
+                      📅 {cs.sessionDate ? formatEthiopianDate(cs.sessionDate) : '—'}
+                      {cs.startTime ? ` • ⏰ ${cs.startTime}` : ''}
+                    </p>
+                  </div>
+                  <Badge variant={cs.status === 'open' || cs.status === 'active' ? 'success' : 'neutral'} size="xs">
+                    {cs.status === 'open' || cs.status === 'active' ? 'ክፍት' : 'ተዘግቷል'}
+                  </Badge>
+                </div>
+              ))}
+            </div>
+          </Card>
+        )}
 
         {/* Grade Students Table */}
         <Card className="p-5 space-y-4">
@@ -1844,8 +1936,12 @@ const ReportsManagement = () => {
               label="የሪፖርት ዓይነት"
               value={reportType}
               onChange={(e) => {
-                setReportType(e.target.value);
+                const nextType = e.target.value;
+                setReportType(nextType);
                 setData(null);
+                if (nextType === 'grade' && selectedGrade === 'all') {
+                  setSelectedGrade('');
+                }
               }}
             >
               <option value="overview">📊 አጠቃላይ እና ዝቅተኛ መገኘት (Overview & At-Risk)</option>
@@ -2020,37 +2116,73 @@ const ReportsManagement = () => {
           )}
 
           {reportType === 'course' && (
-            <div className="flex-1 min-w-[220px]">
-              <Select
-                label="ኮርስ ይምረጡ"
-                value={selectedCourse}
-                onChange={(e) => setSelectedCourse(e.target.value)}
-              >
-                <option value="">ኮርስ ይምረጡ</option>
-                {courses.map((c) => (
-                  <option key={c._id} value={c._id}>
-                    {c.name} {c.code ? `(${c.code})` : ''}
-                  </option>
-                ))}
-              </Select>
-            </div>
+            <>
+              <div className="flex-1 min-w-[220px]">
+                <Select
+                  label="ኮርስ ይምረጡ"
+                  value={selectedCourse}
+                  onChange={(e) => setSelectedCourse(e.target.value)}
+                >
+                  <option value="">ኮርስ ይምረጡ</option>
+                  {courses.map((c) => (
+                    <option key={c._id} value={c._id}>
+                      {c.name} {c.code ? `(${c.code})` : ''}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div className="flex-1 min-w-[140px]">
+                <Input
+                  label="ከቀን (አማራጭ)"
+                  type="date"
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                />
+              </div>
+              <div className="flex-1 min-w-[140px]">
+                <Input
+                  label="እስከ ቀን (አማራጭ)"
+                  type="date"
+                  value={endDate}
+                  onChange={(e) => setEndDate(e.target.value)}
+                />
+              </div>
+            </>
           )}
 
           {reportType === 'teacher' && (
-            <div className="flex-1 min-w-[200px]">
-              <Select
-                label="መምህር ይምረጡ"
-                value={selectedTeacher}
-                onChange={(e) => setSelectedTeacher(e.target.value)}
-              >
-                <option value="">መምህር ይምረጡ</option>
-                {teachers.map((t) => (
-                  <option key={t._id} value={t._id}>
-                    {t.fullName}
-                  </option>
-                ))}
-              </Select>
-            </div>
+            <>
+              <div className="flex-1 min-w-[200px]">
+                <Select
+                  label="መምህር ይምረጡ"
+                  value={selectedTeacher}
+                  onChange={(e) => setSelectedTeacher(e.target.value)}
+                >
+                  <option value="">መምህር ይምረጡ</option>
+                  {teachers.map((t) => (
+                    <option key={t._id} value={t._id}>
+                      {t.fullName}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div className="flex-1 min-w-[140px]">
+                <Input
+                  label="ከቀን (አማራጭ)"
+                  type="date"
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                />
+              </div>
+              <div className="flex-1 min-w-[140px]">
+                <Input
+                  label="እስከ ቀን (አማራጭ)"
+                  type="date"
+                  value={endDate}
+                  onChange={(e) => setEndDate(e.target.value)}
+                />
+              </div>
+            </>
           )}
 
           {reportType === 'date' && (

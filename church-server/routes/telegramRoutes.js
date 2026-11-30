@@ -1,5 +1,6 @@
 // routes/telegramRoutes.js
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
@@ -8,6 +9,7 @@ const User = require('../models/User');
 const Student = require('../models/Student');
 const TelegramGroup = require('../models/TelegramGroup');
 const {
+  initTelegramBot,
   validateTelegramInitData,
   getBotStatus,
   broadcastToStudents,
@@ -17,6 +19,23 @@ const {
   recordAttendanceFromQr,
   safeSendMessage,
 } = require('../services/telegramBotService');
+
+// ---------- 0. Telegram Webhook Receiver (used when TELEGRAM_WEBHOOK_URL is configured) ----------
+router.post('/webhook', async (req, res) => {
+  try {
+    let bot = getBotInstance();
+    if (!bot && process.env.TELEGRAM_BOT_TOKEN) {
+      bot = await initTelegramBot();
+    }
+    if (bot && req.body) {
+      bot.processUpdate(req.body);
+    }
+    res.sendStatus(200);
+  } catch (err) {
+    console.error('Telegram webhook error:', err.message);
+    res.sendStatus(200);
+  }
+});
 
 // Helper to generate access token
 const generateAccessToken = (id, role) => {
@@ -277,11 +296,27 @@ router.post('/send-student-dm', protect, authorize('admin', 'superadmin', 'teach
     let student = null;
 
     if (!targetChatId && studentId) {
-      student = await Student.findOne({
-        $or: [{ _id: studentId.match(/^[0-9a-fA-F]{24}$/) ? studentId : null }, { studentId: studentId }]
-      });
-      if (student && student.telegramChatId) {
+      const orClauses = [{ studentId: String(studentId) }];
+      if (mongoose.Types.ObjectId.isValid(studentId)) {
+        orClauses.unshift({ _id: studentId });
+      }
+      student = await Student.findOne({ $or: orClauses }).populate('userId', 'telegramChatId phone');
+      if (student?.telegramChatId) {
         targetChatId = String(student.telegramChatId);
+      } else if (student?.userId?.telegramChatId) {
+        targetChatId = String(student.userId.telegramChatId);
+      } else if (student) {
+        const stuPhone = student.studentPhone || student.contactPhone || student.phone;
+        const cleanStuDigits = String(stuPhone || '').replace(/\D/g, '').slice(-9);
+        if (cleanStuDigits.length >= 8) {
+          const linkedUser = await User.findOne({
+            phone: new RegExp(cleanStuDigits + '$'),
+            telegramChatId: { $exists: true, $nin: [null, ''] },
+          }).select('telegramChatId');
+          if (linkedUser?.telegramChatId) {
+            targetChatId = String(linkedUser.telegramChatId);
+          }
+        }
       }
     }
 
@@ -290,10 +325,20 @@ router.post('/send-student-dm', protect, authorize('admin', 'superadmin', 'teach
       if (cleanDigits.length >= 8) {
         const phoneRegex = new RegExp(cleanDigits + '$');
         student = await Student.findOne({
-          $or: [{ studentPhone: phoneRegex }, { contactPhone: phoneRegex }]
-        });
-        if (student && student.telegramChatId) {
+          $or: [{ studentPhone: phoneRegex }, { contactPhone: phoneRegex }, { phone: phoneRegex }],
+        }).populate('userId', 'telegramChatId');
+        if (student?.telegramChatId) {
           targetChatId = String(student.telegramChatId);
+        } else if (student?.userId?.telegramChatId) {
+          targetChatId = String(student.userId.telegramChatId);
+        } else {
+          const matchedUser = await User.findOne({
+            phone: phoneRegex,
+            telegramChatId: { $exists: true, $nin: [null, ''] },
+          }).select('telegramChatId');
+          if (matchedUser?.telegramChatId) {
+            targetChatId = String(matchedUser.telegramChatId);
+          }
         }
       }
     }
@@ -509,13 +554,24 @@ router.get('/quizzes/active', async (req, res) => {
   try {
     const Quiz = require('../models/education/Quiz');
     const Question = require('../models/education/Question');
+    const Course = require('../models/education/Course');
 
     const { grade } = req.query;
     const query = { published: true };
 
-    const quizzes = await Quiz.find(query).sort({ createdAt: -1 }).limit(10);
+    if (grade && grade !== 'all') {
+      const escaped = String(grade).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const matchingCourses = await Course.find({
+        grade: { $regex: new RegExp(escaped, 'i') },
+      }).select('_id').lean();
+      if (matchingCourses.length > 0) {
+        query.course = { $in: matchingCourses.map((c) => c._id) };
+      }
+    }
+
+    const quizzes = await Quiz.find(query).sort({ createdAt: -1 }).limit(10).lean();
     const quizIds = quizzes.map((q) => q._id);
-    const questions = await Question.find({ quiz: { $in: quizIds } });
+    const questions = await Question.find({ quiz: { $in: quizIds } }).select('quiz').lean();
 
     res.json({
       success: true,
@@ -548,28 +604,40 @@ router.post('/ai/ask', async (req, res) => {
     let answer = null;
 
     if (apiKey) {
-      try {
-        const systemPrompt = `You are a respectful, knowledgeable spiritual assistant for Teklesawiros Ethiopian Orthodox Tewahdo Sunday School (የተክለ ሳዊሮስ ሰንበት ትምህርት ቤት). 
-Answer questions accurately based on Ethiopian Orthodox Tewahdo Church canon, teachings, fasting rules, sacraments, and Sunday school curriculum. 
-Answer in Amharic (or English if the user asks in English). 
+      const systemPrompt = `You are a respectful, knowledgeable spiritual assistant for Teklesawiros Ethiopian Orthodox Tewahdo Sunday School (የተክለ ሳዊሮስ ሰንበት ትምህርት ቤት).
+Answer questions accurately based on Ethiopian Orthodox Tewahdo Church canon, teachings, fasting rules, sacraments, and Sunday school curriculum.
+Answer in Amharic (or English if the user asks in English).
 Start with 'በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ አምላክ አሜን።' when discussing spiritual matters. Keep answers concise, inspiring, and spiritually sound.`;
 
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`;
-        const aiRes = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\nUser Question: ${question}` }] }],
-            generationConfig: { maxOutputTokens: 700, temperature: 0.3 },
-          }),
-        });
+      const modelsToTry = [
+        process.env.GEMINI_MODEL,
+        'gemini-2.5-flash',
+        'gemini-2.0-flash',
+        'gemini-2.0-flash-lite',
+      ].filter(Boolean);
 
-        if (aiRes.ok) {
-          const data = await aiRes.json();
-          answer = data.candidates?.[0]?.content?.parts?.[0]?.text || null;
+      for (const model of modelsToTry) {
+        try {
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+          const aiRes = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\nUser Question: ${question}` }] }],
+              generationConfig: { maxOutputTokens: 700, temperature: 0.3 },
+            }),
+          });
+
+          if (aiRes.ok) {
+            const data = await aiRes.json();
+            answer = data.candidates?.[0]?.content?.parts?.[0]?.text || null;
+            if (answer) break;
+          } else {
+            console.warn(`Gemini route model ${model} returned HTTP ${aiRes.status}`);
+          }
+        } catch (e) {
+          console.warn(`Gemini API (${model}) in route notice:`, e.message);
         }
-      } catch (e) {
-        console.warn('Gemini API call in route notice:', e.message);
       }
     }
 

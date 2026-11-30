@@ -1,5 +1,4 @@
 const mongoose = require('mongoose');
-require('./Department');
 
 const userSchema = new mongoose.Schema(
   {
@@ -29,56 +28,12 @@ const userSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ['superadmin', 'admin', 'department_admin', 'staff', 'teacher', 'student', 'member'],
+      enum: ['student', 'teacher', 'admin'],
       default: 'student',
     },
-    roles: [{
-      type: String,
-      enum: ['superadmin', 'admin', 'department_admin', 'staff', 'teacher', 'student', 'member'],
-    }],
-    permissions: [{
-      type: String,
-      trim: true,
-    }],
-    roleHistory: [
-      {
-        role: { type: String, required: true },
-        title: { type: String, default: '' },
-        status: { type: String, enum: ['Active', 'Completed', 'Graduated', 'Promoted', 'Transferred', 'Archived'], default: 'Active' },
-        departmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Department', default: null },
-        startDate: { type: Date, default: Date.now },
-        endDate: { type: Date, default: null },
-        notes: { type: String, default: '' },
-        changedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
-      },
-    ],
-    studentProfileId: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'StudentProfile',
-      default: null,
-    },
-    teacherProfileId: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'TeacherProfile',
-      default: null,
-    },
-    personId: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'Person',
-      default: null,
-    },
-    departmentId: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'Department',
-      default: null,
-    },
-    assignedDepartments: [{
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'Department',
-    }],
     status: {
       type: String,
-      enum: ['pending', 'approved', 'rejected', 'created', 'active', 'disabled', 'inactive', 'suspended'],
+      enum: ['pending', 'approved', 'rejected', 'created', 'active'],
       default: 'pending',
     },
     mustChangePassword: {
@@ -90,7 +45,6 @@ const userSchema = new mongoose.Schema(
       default: true,
     },
     profilePicture: { type: String, trim: true },
-    christianName: { type: String, trim: true, default: '' },
     gender: {
       type: String,
       enum: ['Male', 'Female', ''],
@@ -104,41 +58,11 @@ const userSchema = new mongoose.Schema(
     // Emergency contact (common to all roles)
     emergencyPersonName: { type: String, trim: true },
     emergencyPhone: { type: String, trim: true },
-    // Telegram Bot & Mini App Integration
-    telegramChatId: { type: String },
-    telegramUsername: { type: String, trim: true },
-    telegramPhone: { type: String, trim: true },
-    telegramLinkedAt: { type: Date },
     // Password reset
     resetPasswordToken: { type: String },
     resetPasswordExpires: { type: Date },
   },
-  {
-    timestamps: true,
-    toJSON: {
-      virtuals: true,
-      transform: (doc, ret) => {
-        delete ret.password;
-        delete ret.__v;
-        return ret;
-      },
-    },
-    toObject: { virtuals: true },
-  }
+  { timestamps: true }
 );
-
-// High-performance query indexes
-userSchema.index({ role: 1, status: 1 });
-userSchema.index({ status: 1 });
-userSchema.index({ personId: 1 }, { sparse: true });
-userSchema.index({ departmentId: 1 }, { sparse: true });
-userSchema.index({ studentProfileId: 1 }, { sparse: true });
-userSchema.index({ teacherProfileId: 1 }, { sparse: true });
-userSchema.index({ telegramChatId: 1 }, { sparse: true });
-
-// Virtual for checking superadmin/admin capability
-userSchema.virtual('isAdmin').get(function () {
-  return this.role === 'superadmin' || this.role === 'admin';
-});
 
 module.exports = mongoose.models.User || mongoose.model('User', userSchema);

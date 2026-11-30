@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import { Camera, CheckCircle2, AlertCircle, RefreshCw, UserCheck, Search, ShieldCheck } from 'lucide-react';
 import { useTelegramWebApp } from '../hooks/useTelegramWebApp';
-import { apiFetch } from '../utils/apiFetch';
+import { apiFetch } from '../api/apiClient';
 
 export default function TelegramQrScanner({ onScanSuccess, defaultSession = 'Regular' }) {
   const { isTelegram, scanQrCode, triggerHaptic } = useTelegramWebApp();
@@ -25,7 +25,7 @@ export default function TelegramQrScanner({ onScanSuccess, defaultSession = 'Reg
     setLastResult(null);
 
     try {
-      const res = await apiFetch('/api/telegram/attendance/scan-checkin', {
+      const response = await apiFetch('/api/telegram/attendance/scan-checkin', {
         method: 'POST',
         body: JSON.stringify({
           studentIdentifier: studentIdentifier.trim(),
@@ -34,7 +34,9 @@ export default function TelegramQrScanner({ onScanSuccess, defaultSession = 'Reg
         }),
       });
 
-      if (res && res.success) {
+      const res = await response.json().catch(() => ({}));
+
+      if (response.ok && res && res.success) {
         setLastResult(res);
         triggerHaptic('success');
         setManualId('');
