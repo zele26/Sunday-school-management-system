@@ -41,20 +41,6 @@ const nextConfig = {
       },
     ];
   },
-  async rewrites() {
-    const defaultUrl = process.env.NODE_ENV === 'development'
-      ? 'http://localhost:5000'
-      : 'http://207.180.200.207:5000';
-    const backendUrl = (process.env.BACKEND_API_URL || process.env.NEXT_PUBLIC_API_URL || defaultUrl)
-      .trim()
-      .replace(/\/+$/, '');
-    return [
-      {
-        source: '/api/:path*',
-        destination: `${backendUrl}/api/:path*`,
-      },
-    ];
-  },
 };
 
 export default nextConfig;

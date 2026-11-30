@@ -95,9 +95,10 @@ export async function apiFetch(url, options = {}) {
   // Start with headers from the caller (if any)
   const headers = { ...options.headers };
 
-  // Add Authorization header if token exists
+  // Add Authorization header (and x-auth-token fallback) if token exists
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
+    headers['x-auth-token'] = token;
   }
 
   // Only set Content-Type to application/json if body is NOT FormData
@@ -112,6 +113,7 @@ export async function apiFetch(url, options = {}) {
   const res = await fetch(endpoint, {
     ...options,
     headers,
+    credentials: options.credentials || 'include',
   });
 
   // If response is successful GET, cache a clone of it
@@ -138,12 +140,19 @@ export async function apiFetch(url, options = {}) {
           const { setAccessToken } = useAuthStore.getState();
           if (typeof setAccessToken === 'function') setAccessToken(newToken);
 
-          const retryHeaders = { ...headers, Authorization: `Bearer ${newToken}` };
+          const retryHeaders = {
+            ...headers,
+            Authorization: `Bearer ${newToken}`,
+            'x-auth-token': newToken,
+          };
           const retryRes = await fetch(endpoint, {
             ...options,
             headers: retryHeaders,
+            credentials: options.credentials || 'include',
           });
-          return retryRes;
+          if (retryRes.status !== 401) {
+            return retryRes;
+          }
         }
       }
     } catch (err) {
