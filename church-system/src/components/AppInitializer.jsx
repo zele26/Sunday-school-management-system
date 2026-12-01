@@ -34,7 +34,7 @@ export default function AppInitializer({ children }) {
               mustChangePassword: data.user.mustChangePassword,
             });
           }
-        } else {
+        } else if (res.status === 401) {
           useAuthStore.getState().logout();
         }
       } catch (err) {

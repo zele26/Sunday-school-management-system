@@ -28,12 +28,31 @@ const userSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ['student', 'teacher', 'admin'],
+      enum: ['student', 'teacher', 'admin', 'superadmin', 'department_admin', 'staff'],
       default: 'student',
     },
+    roles: {
+      type: [String],
+      default: undefined,
+    },
+    permissions: {
+      type: [String],
+      default: [],
+    },
+    departmentId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Department',
+      default: null,
+    },
+    assignedDepartments: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Department',
+      },
+    ],
     status: {
       type: String,
-      enum: ['pending', 'approved', 'rejected', 'created', 'active'],
+      enum: ['pending', 'approved', 'Approved', 'rejected', 'created', 'active', 'Active', 'inactive', 'disabled', 'suspended'],
       default: 'pending',
     },
     mustChangePassword: {
@@ -45,6 +64,14 @@ const userSchema = new mongoose.Schema(
       default: true,
     },
     profilePicture: { type: String, trim: true },
+    username: { type: String, trim: true },
+    phoneNumber: { type: String, trim: true },
+    studentId: { type: String, trim: true },
+    personId: { type: mongoose.Schema.Types.ObjectId, ref: 'Person', default: null },
+    studentProfileId: { type: mongoose.Schema.Types.ObjectId, ref: 'Student', default: null },
+    teacherProfileId: { type: mongoose.Schema.Types.ObjectId, ref: 'TeacherProfile', default: null },
+    telegramChatId: { type: String, trim: true, default: '' },
+    telegramUsername: { type: String, trim: true, default: '' },
     gender: {
       type: String,
       enum: ['Male', 'Female', ''],

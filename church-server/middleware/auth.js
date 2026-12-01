@@ -21,11 +21,24 @@ const protect = async (req, res, next) => {
     return res.status(401).json({ success: false, message: 'Not authorized, no token' });
   }
 
+  let decoded;
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'fallback_secret_key');
-    const user = await User.findById(decoded.id)
-      .select('-password')
-      .populate('departmentId', 'name code');
+    decoded = jwt.verify(token, process.env.JWT_SECRET || 'fallback_secret_key');
+  } catch (error) {
+    console.error('Token verification error:', error.message);
+    return res.status(401).json({ success: false, message: 'Not authorized, token failed' });
+  }
+
+  try {
+    let user;
+    try {
+      user = await User.findById(decoded.id)
+        .select('-password')
+        .populate({ path: 'departmentId', select: 'name code', strictPopulate: false });
+    } catch (popErr) {
+      console.warn('Auth departmentId populate fallback:', popErr.message);
+      user = await User.findById(decoded.id).select('-password');
+    }
 
     if (!user) {
       return res.status(401).json({ success: false, message: 'Not authorized, user not found' });
@@ -33,9 +46,9 @@ const protect = async (req, res, next) => {
 
     req.user = user;
     next();
-  } catch (error) {
-    console.error('Token verification error:', error.message);
-    return res.status(401).json({ success: false, message: 'Not authorized, token failed' });
+  } catch (dbError) {
+    console.error('Auth user lookup error:', dbError.message);
+    return res.status(500).json({ success: false, message: 'Server error verifying session' });
   }
 };
 
