@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useState, useMemo, useEffect } from 'react';
-import * as XLSX from 'xlsx';
 import {
   Download,
   X,
@@ -29,6 +28,14 @@ import {
   getProfessionLabel,
 } from '../constants/registrationOptions';
 import { formatEthiopianDate } from '../utils/ethiopianDate';
+
+const rowsToCsv = (rows) => {
+  const escapeCsv = (value) => {
+    const text = String(value ?? '');
+    return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  return rows.map((row) => row.map(escapeCsv).join(',')).join('\r\n');
+};
 
 const AVAILABLE_COLUMNS = [
   { id: 'studentId', label: 'የተማሪ መለያ (Student ID)', group: 'basic', default: true },
@@ -83,7 +90,7 @@ export default function ExportStudentsModal({
   const [statusFilter, setStatusFilter] = useState(initialFilters.status || '');
   const [confessionFilter, setConfessionFilter] = useState(initialFilters.confession || '');
   const [exportScope, setExportScope] = useState(selectedStudentIds.length > 0 ? 'selected' : 'all');
-  const [fileFormat, setFileFormat] = useState('xlsx'); // 'xlsx' | 'csv'
+  const [fileFormat, setFileFormat] = useState('csv');
 
   // Sync state whenever modal opens with current initialFilters & selectedStudentIds
   useEffect(() => {
@@ -358,31 +365,15 @@ export default function ExportStudentsModal({
       // If the backend returned direct CSV or if JSON was not returned
       if (isRawCsv || (rawData.length === 0 && responseText.includes('የተማሪ'))) {
         const cleanCsv = responseText.startsWith('\uFEFF') ? responseText : '\uFEFF' + responseText;
-        if (fileFormat === 'xlsx') {
-          const workbook = XLSX.read(cleanCsv, { type: 'string' });
-          const excelBuffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
-          const blob = new Blob([excelBuffer], {
-            type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;charset=UTF-8',
-          });
-          const downloadUrl = URL.createObjectURL(blob);
-          const link = document.createElement('a');
-          link.href = downloadUrl;
-          link.setAttribute('download', filename);
-          document.body.appendChild(link);
-          link.click();
-          link.remove();
-          setTimeout(() => URL.revokeObjectURL(downloadUrl), 5000);
-        } else {
-          const blob = new Blob([cleanCsv], { type: 'text/csv;charset=utf-8;' });
-          const downloadUrl = URL.createObjectURL(blob);
-          const link = document.createElement('a');
-          link.href = downloadUrl;
-          link.setAttribute('download', filename.endsWith('.csv') ? filename : filename.replace('.xlsx', '.csv'));
-          document.body.appendChild(link);
-          link.click();
-          link.remove();
-          setTimeout(() => URL.revokeObjectURL(downloadUrl), 5000);
-        }
+        const blob = new Blob([cleanCsv], { type: 'text/csv;charset=utf-8;' });
+        const downloadUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = downloadUrl;
+        link.setAttribute('download', filename.endsWith('.csv') ? filename : `${filename}.csv`);
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(downloadUrl), 5000);
 
         setExportSuccess(true);
         setTimeout(() => {
@@ -516,45 +507,21 @@ export default function ExportStudentsModal({
         return row;
       });
 
-      if (fileFormat === 'xlsx') {
-        // Generate Excel Worksheet
-        const worksheet = XLSX.utils.json_to_sheet(formattedRows);
-
-        // Auto-fit column widths
-        const colWidths = Object.keys(formattedRows[0] || {}).map((key) => ({
-          wch: Math.max(key.length * 2, 14),
-        }));
-        worksheet['!cols'] = colWidths;
-
-        const workbook = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(workbook, worksheet, 'የተማሪዎች ዝርዝር');
-        
-        const excelBuffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
-        const blob = new Blob([excelBuffer], {
-          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;charset=UTF-8',
-        });
-        const downloadUrl = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = downloadUrl;
-        link.setAttribute('download', filename);
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(downloadUrl), 5000);
-      } else {
-        // Generate UTF-8 BOM CSV for Excel compatibility
-        const worksheet = XLSX.utils.json_to_sheet(formattedRows);
-        const csvContent = XLSX.utils.sheet_to_csv(worksheet);
-        const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
-        const downloadUrl = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = downloadUrl;
-        link.setAttribute('download', filename.endsWith('.csv') ? filename : filename.replace('.xlsx', '.csv'));
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(downloadUrl), 5000);
-      }
+      const keys = Object.keys(formattedRows[0] || {});
+      const csvRows = [
+        keys,
+        ...formattedRows.map((row) => keys.map((key) => row[key] ?? '')),
+      ];
+      const csvContent = rowsToCsv(csvRows);
+      const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
+      const downloadUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = downloadUrl;
+      link.setAttribute('download', filename.endsWith('.csv') ? filename : `${filename}.csv`);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(downloadUrl), 5000);
 
       setExportSuccess(true);
       setTimeout(() => {
@@ -618,27 +585,8 @@ export default function ExportStudentsModal({
               <span>1. የፋይል ዓይነት እና ወሰን (Format & Scope)</span>
             </label>
 
-            <div className="grid grid-cols-2 gap-3">
-              {/* Excel Format Option */}
-              <button
-                type="button"
-                onClick={() => setFileFormat('xlsx')}
-                className={`p-3 rounded-2xl border flex items-center gap-3 transition-all cursor-pointer text-left ${
-                  fileFormat === 'xlsx'
-                    ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-500 text-emerald-900 dark:text-emerald-200 ring-2 ring-emerald-500/20 shadow-xs'
-                    : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 hover:border-slate-300'
-                }`}
-              >
-                <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-bold text-xs shrink-0 shadow-sm">
-                  XLSX
-                </div>
-                <div>
-                  <div className="font-bold text-xs">Microsoft Excel</div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">የተስተካከለ የሰንጠረዥ ፋይል</div>
-                </div>
-              </button>
-
-              {/* CSV Format Option */}
+            <div className="grid grid-cols-1 gap-3">
+              {/* CSV Format Option - opens directly in Microsoft Excel */}
               <button
                 type="button"
                 onClick={() => setFileFormat('csv')}
