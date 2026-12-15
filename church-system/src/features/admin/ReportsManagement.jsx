@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import * as XLSX from 'xlsx';
 import { 
   FileText, 
   Download, 
@@ -27,8 +26,7 @@ import {
   X,
   Send,
   AlertTriangle,
-  BarChart3,
-  FileSpreadsheet
+  BarChart3
 } from 'lucide-react';
 import { apiFetch } from '../../api/apiClient';
 import { PageHeader } from '../../components/ui/PageHeader';
@@ -331,130 +329,6 @@ const generateCSV = (data, reportType) => {
 
     default:
       return '';
-  }
-};
-
-// ─── Real Excel (.xlsx) Workbook Exporter ────────────────────────────
-const exportReportToExcel = (data, reportType) => {
-  try {
-    const wb = XLSX.utils.book_new();
-    const todayStr = getEthiopianLocalDateString();
-
-    if (reportType === 'overview') {
-      const summaryRows = [
-        { መለኪያ: 'ጠቅላላ መዝገቦች', ዋጋ: data.summary?.totalRecords ?? 0 },
-        { መለኪያ: 'በሰዓቱ (Present)', ዋጋ: data.summary?.present ?? 0 },
-        { መለኪያ: 'የዘገዩ (Late)', ዋጋ: data.summary?.late ?? 0 },
-        { መለኪያ: 'በፈቃድ (Excused)', ዋጋ: data.summary?.excused ?? 0 },
-        { መለኪያ: 'ያልተገኙ (Absent)', ዋጋ: data.summary?.absent ?? 0 },
-        { መለኪያ: 'አጠቃላይ ተገኝነት %', ዋጋ: `${data.summary?.attendanceRate ?? 0}%` },
-        { መለኪያ: 'ዝቅተኛ መገኘት (<Threshold)', ዋጋ: data.summary?.atRiskCount ?? 0 },
-      ];
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), 'Summary');
-
-      const gradeRows = (data.byGrade || []).map((g) => ({
-        ክፍል: formatGradeAmharic(g.grade),
-        ጠቅላላ: g.total,
-        በሰዓቱ: g.present,
-        የዘገዩ: g.late,
-        በፈቃድ: g.excused,
-        ያልተገኙ: g.absent,
-        'ምጣኔ %': `${g.rate}%`,
-      }));
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(gradeRows), 'By Grade');
-
-      const riskRows = (data.atRiskStudents || []).map((s, idx) => ({
-        'ተ.ቁ': idx + 1,
-        መለያ: s.studentCustomId || '—',
-        'ሙሉ ስም': s.studentName,
-        ክፍል: formatGradeAmharic(s.grade),
-        ስልክ: s.phone || '—',
-        በሰዓቱ: s.present,
-        የዘገዩ: s.late,
-        በፈቃድ: s.excused,
-        ያልተገኙ: s.absent,
-        ጠቅላላ: s.total,
-        'ምጣኔ %': `${s.rate}%`,
-      }));
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(riskRows), 'At-Risk Students');
-    } else if (reportType === 'grade') {
-      const rows = (data.students || []).map((s, idx) => ({
-        'ተ.ቁ': idx + 1,
-        መለያ: s.studentCustomId || '—',
-        'ሙሉ ስም': s.studentName,
-        ፈረቃ: s.shift === 'night' ? 'የማታ' : 'የቀን',
-        ስልክ: s.phone || '—',
-        የተገኘበት: s.overallAttended || 0,
-        የዘገየበት: s.late || 0,
-        በፈቃድ: s.excused || 0,
-        የቀረበት: s.overallMissed ?? s.absent ?? 0,
-        'ክፍለ ጊዜ': s.overallSessions || 0,
-        'ምጣኔ %': `${s.overallRate || 0}%`,
-      }));
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Grade Report');
-    } else if (reportType === 'student') {
-      const rows = (data.attendanceHistory || []).map((h, idx) => ({
-        'ተ.ቁ': idx + 1,
-        'ቀን (ኢት)': formatEthiopianDate(h.date),
-        'ቀን (Gregorian)': h.date ? new Date(h.date).toISOString().split('T')[0] : '—',
-        'ክፍለ-ጊዜ / ኮርስ': h.courseName || '—',
-        መምህር: h.teacherName || '—',
-        ሁኔታ: h.status || 'Present',
-        ማስታወሻ: h.note || '',
-      }));
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Student Attendance');
-    } else if (reportType === 'course') {
-      const rows = (data.students || []).map((s, idx) => ({
-        'ተ.ቁ': idx + 1,
-        መለያ: s.studentCustomId || '—',
-        'ሙሉ ስም': s.studentName,
-        ክፍል: formatGradeAmharic(s.grade),
-        ስልክ: s.phone || '—',
-        የተገኘበት: s.attended || 0,
-        የዘገየበት: s.late || 0,
-        በፈቃድ: s.excused || 0,
-        የቀረበት: s.missed || 0,
-        'ክፍለ ጊዜ': s.totalSessions || 0,
-        'ምጣኔ %': `${s.rate || 0}%`,
-      }));
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Course Report');
-    } else if (reportType === 'teacher') {
-      const rows = [];
-      (data.courses || []).forEach((c) => {
-        (c.students || []).forEach((s) => {
-          rows.push({
-            ኮርስ: c.courseName,
-            መለያ: s.studentCustomId || '—',
-            'ሙሉ ስም': s.studentName,
-            ክፍል: formatGradeAmharic(s.grade || c.grade),
-            የተገኘበት: s.attended || 0,
-            የቀረበት: s.missed || 0,
-            'ክፍለ ጊዜ': s.totalSessions || 0,
-            'ምጣኔ %': `${s.rate || 0}%`,
-          });
-        });
-      });
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Teacher Report');
-    } else if (reportType === 'date') {
-      const rows = (data.records || []).map((r, idx) => ({
-        'ተ.ቁ': idx + 1,
-        ሰዓት: r.time ? new Date(r.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—',
-        መለያ: r.studentId || '—',
-        'የተማሪ ስም': r.studentName,
-        ክፍል: formatGradeAmharic(r.grade),
-        ፈረቃ: r.shift === 'night' ? 'የማታ' : 'የቀን',
-        'ክፍለ-ጊዜ / ኮርስ': r.courseName || '—',
-        ሁኔታ: r.status || 'Present',
-        ማስታወሻ: r.note || '',
-      }));
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Daily Attendance');
-    }
-
-    XLSX.writeFile(wb, `${reportType}-attendance-report-${todayStr}.xlsx`);
-    toast.success('የExcel (.xlsx) ሪፖርት በተሳካ ሁኔታ ወርዷል!');
-  } catch (err) {
-    console.error('Excel export error:', err);
-    toast.error('Excel ፋይሉን ማውረድ አልተቻለም');
   }
 };
 
@@ -1915,13 +1789,6 @@ const ReportsManagement = () => {
                 className="shadow-sm"
               >
                 <Download className="w-4 h-4 mr-1.5" /> CSV
-              </Button>
-              <Button
-                variant="success"
-                onClick={() => exportReportToExcel(data, reportType)}
-                className="shadow-sm font-semibold"
-              >
-                <FileSpreadsheet className="w-4 h-4 mr-1.5" /> Excel (.xlsx)
               </Button>
             </div>
           )

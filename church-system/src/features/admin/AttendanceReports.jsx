@@ -2,7 +2,6 @@
 
 import React, { useState, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import * as XLSX from 'xlsx';
 import {
   ClipboardCheck,
   Download,
@@ -32,7 +31,6 @@ import {
   Edit2,
   Trash2,
   X,
-  FileSpreadsheet,
   Send,
   BarChart3,
 } from 'lucide-react';
@@ -249,29 +247,6 @@ const AttendanceReports = () => {
       toast.error('ማሳሰቢያውን መላክ አልተቻለም።');
     } finally {
       setSendingDmId(null);
-    }
-  };
-
-  const exportAttendanceToExcel = (rowsToExport) => {
-    try {
-      const sheetRows = rowsToExport.map((r, idx) => ({
-        'ተ.ቁ': idx + 1,
-        'ቀን (ኢት)': formatEthiopianDate(r.date),
-        'ቀን (Gregorian)': r.date ? new Date(r.date).toISOString().split('T')[0] : '—',
-        'የተማሪ መለያ': r.student?.studentId || '—',
-        'የተማሪ ስም': r.studentName || [r.student?.firstName, r.student?.middleName, r.student?.lastName].filter(Boolean).join(' ') || '—',
-        ክፍል: formatGradeAmharic(r.grade || r.student?.grade || ''),
-        ፈረቃ: (r.shift || r.student?.shift) === 'night' ? 'የማታ' : 'የቀን',
-        'ክፍለ-ጊዜ / ኮርስ': r.sessionId?.title || r.session || r.courseName || r.course?.name || '—',
-        ሁኔታ: r.status || 'Present',
-        ማስታወሻ: r.excuseReason || r.note || '',
-      }));
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sheetRows), 'Attendance');
-      XLSX.writeFile(wb, `attendance-logs-${getEthiopianLocalDateString()}.xlsx`);
-      toast.success('የExcel (.xlsx) ፋይል በተሳካ ሁኔታ ወርዷል!');
-    } catch (err) {
-      toast.error('Excel ማውረድ አልተቻለም');
     }
   };
 
@@ -771,15 +746,6 @@ const AttendanceReports = () => {
                   >
                     <Download className="w-3.5 h-3.5 text-amber-600" />
                     <span>CSV</span>
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => exportAttendanceToExcel(filteredRecords)}
-                    className="gap-1.5 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
-                  >
-                    <FileSpreadsheet className="w-3.5 h-3.5" />
-                    <span>Excel</span>
                   </Button>
                   <Button
                     variant="outline"
