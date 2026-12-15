@@ -52,10 +52,15 @@ export default function RootLayout({ children }) {
             __html: `
               try {
                 if (typeof window !== 'undefined' && window.Telegram && window.Telegram.WebApp) {
-                  window.Telegram.WebApp.ready();
-                  window.Telegram.WebApp.expand();
-                  if (window.Telegram.WebApp.setHeaderColor) window.Telegram.WebApp.setHeaderColor('#0f172a');
-                  if (window.Telegram.WebApp.setBackgroundColor) window.Telegram.WebApp.setBackgroundColor('#0f172a');
+                  var tg = window.Telegram.WebApp;
+                  if (tg.initData || (tg.initDataUnsafe && tg.initDataUnsafe.user)) {
+                    tg.ready();
+                    tg.expand();
+                    if (tg.isVersionAtLeast && tg.isVersionAtLeast('6.1')) {
+                      if (tg.setHeaderColor) tg.setHeaderColor('#0f172a');
+                      if (tg.setBackgroundColor) tg.setBackgroundColor('#0f172a');
+                    }
+                  }
                 }
               } catch(e) {}
             `,

@@ -32,9 +32,10 @@ export function useTelegramWebApp() {
   const [isAuthenticating, setIsAuthenticating] = useState(() => {
     if (typeof window === 'undefined') return false;
     const isTg = checkIsActuallyTelegram();
-    const token = localStorage.getItem('token');
+    const storeState = useAuthStore.getState();
+    const token = storeState?.accessToken || localStorage.getItem('token');
     const isManuallyLoggedOut = sessionStorage.getItem('tg_manual_logout') === 'true';
-    return isTg && !token && !isManuallyLoggedOut;
+    return isTg && !token && !storeState?.isLoggedIn && !isManuallyLoggedOut;
   });
   const [authError, setAuthError] = useState(null);
   const [themeParams, setThemeParams] = useState({});
@@ -47,7 +48,7 @@ export function useTelegramWebApp() {
     setAuthError(null);
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 4000);
+    const timeoutId = setTimeout(() => controller.abort(), 12000);
 
     try {
       const payload = {
