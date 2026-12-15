@@ -3,7 +3,14 @@ const mongoose = require('mongoose');
 const resourceSchema = new mongoose.Schema({
   title: { type: String, required: true },
   description: { type: String },
-  course: { type: mongoose.Schema.Types.ObjectId, ref: 'EducationCourse', required: true },
+  course: { type: mongoose.Schema.Types.ObjectId, ref: 'EducationCourse', default: null },
+  audience: {
+    type: String,
+    enum: ['All', 'Course', 'Grade', 'Student'],
+    default: 'Course',
+  },
+  targetGrade: { type: String, default: '' },
+  targetStudents: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Student' }],
   grade: { type: String },
   resourceType: {
     type: String,

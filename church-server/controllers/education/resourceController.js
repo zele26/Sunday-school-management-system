@@ -2,46 +2,87 @@
 const Resource = require('../../models/education/Resource');
 const Course = require('../../models/education/Course');
 const Student = require('../../models/Student');
+const Teacher = require('../../models/Teacher');
 
 // ---------- Teacher: Create Resource ----------
 exports.createResource = async (req, res) => {
   try {
-    const { title, description, course, resourceType, fileUrl, externalLink } = req.body;
+    const {
+      title,
+      description,
+      course,
+      resourceType,
+      fileUrl,
+      externalLink,
+      audience = 'Course',
+      targetGrade,
+      targetStudents = [],
+    } = req.body;
 
     // Validate required fields
-    if (!title || !course || !resourceType) {
-      return res.status(400).json({ message: 'Title, course, and resource type are required' });
+    if (!title || !resourceType) {
+      return res.status(400).json({ message: 'Title and resource type are required' });
+    }
+
+    const isAdminOrSuperAdmin =
+      req.user.role === 'admin' || req.user.role === 'superadmin';
+
+    if (!isAdminOrSuperAdmin && !course) {
+      return res.status(400).json({ message: 'Course is required for teacher resources' });
+    }
+    if (audience === 'Course' && !course) {
+      return res.status(400).json({ message: 'Course is required for course resources' });
+    }
+    if (audience === 'Grade' && !targetGrade) {
+      return res.status(400).json({ message: 'Target grade is required' });
+    }
+    if (audience === 'Student' && (!Array.isArray(targetStudents) || targetStudents.length === 0)) {
+      return res.status(400).json({ message: 'At least one target student is required' });
     }
 
     // Check if the course exists and belongs to this teacher (or admin)
-    let courseExists = true;
     if (req.user.role === 'teacher') {
-      const found = await Course.findOne({ _id: course, teacher: req.user._id });
+      const teacherDoc = await Teacher.findOne({ userId: req.user._id }).select('_id');
+      const teacherIds = [req.user._id];
+      if (teacherDoc) teacherIds.push(teacherDoc._id);
+
+      const found = await Course.findOne({
+        _id: course,
+        $or: [
+          { teacher: { $in: teacherIds } },
+          { instructors: { $in: teacherIds } },
+        ],
+      });
       if (!found) {
         return res.status(403).json({ message: 'You can only add resources to your courses' });
       }
     }
 
+    const canAutoApprove = req.user.role === 'admin' || req.user.role === 'superadmin';
     const resource = await Resource.create({
       title,
       description,
       course,
       resourceType,
+      audience,
+      targetGrade: audience === 'Grade' ? targetGrade : '',
+      targetStudents: audience === 'Student' ? targetStudents : [],
       fileUrl: fileUrl || '',
       externalLink: externalLink || '',
       uploadedBy: req.user._id,
-      status: req.user.role === 'admin' ? 'Approved' : 'Pending',
-      approvedBy: req.user.role === 'admin' ? req.user._id : undefined,
-      approvedAt: req.user.role === 'admin' ? new Date() : undefined,
+      status: canAutoApprove ? 'Approved' : 'Pending',
+      approvedBy: canAutoApprove ? req.user._id : undefined,
+      approvedAt: canAutoApprove ? new Date() : undefined,
     });
 
     // Populate for response
-    await resource.populate('course', 'name');
+    await resource.populate('course', 'name grade');
     await resource.populate('uploadedBy', 'fullName email');
+    await resource.populate('targetStudents', 'firstName middleName lastName studentId grade');
 
     res.status(201).json({
       success: true,
-      message: req.user.role === 'admin' ? 'Resource created successfully' : 'Resource submitted for admin approval',
+      message: canAutoApprove ? 'Resource created successfully' : 'Resource submitted for admin approval',
       resource,
     });
   } catch (err) {
@@ -56,6 +97,7 @@ exports.getMyResources = async (req, res) => {
       .populate('course', 'name')
       .populate('uploadedBy', 'fullName email')
       .populate('approvedBy', 'fullName email')
+      .populate('targetStudents', 'firstName middleName lastName studentId grade')
       .sort({ uploadDate: -1 });
 
     res.json(resources);
@@ -106,10 +148,16 @@ exports.deleteResource = async (req, res) => {
 // ---------- Admin: Get All Resources ----------
 exports.getAllResourcesForAdmin = async (req, res) => {
   try {
-    const resources = await Resource.find()
+    const filter = {};
+    if (req.query.status && ['Pending', 'Approved', 'Rejected'].includes(req.query.status)) {
+      filter.status = req.query.status;
+    }
+
+    const resources = await Resource.find(filter)
       .populate('course', 'name')
       .populate('uploadedBy', 'fullName email')
       .populate('approvedBy', 'fullName email')
+      .populate('targetStudents', 'firstName middleName lastName studentId grade')
       .sort({ uploadDate: -1 });
 
     res.json(resources);
@@ -121,17 +169,18 @@ exports.getAllResourcesForAdmin = async (req, res) => {
 // ---------- Admin: Approve / Reject Resource ----------
 exports.approveResource = async (req, res) => {
   try {
-    const { status, rejectionReason } = req.body;
-    if (!['Approved', 'Rejected'].includes(status)) {
+    const { status, action, rejectionReason } = req.body;
+    const resolvedStatus = status || (action === 'approve' ? 'Approved' : action === 'reject' ? 'Rejected' : undefined);
+    if (!['Approved', 'Rejected'].includes(resolvedStatus)) {
       return res.status(400).json({ message: 'Status must be Approved or Rejected' });
     }
 
     const updateData = {
-      status,
+      status: resolvedStatus,
       approvedBy: req.user._id,
       approvedAt: new Date(),
     };
-    if (status === 'Rejected') {
+    if (resolvedStatus === 'Rejected') {
       updateData.rejectionReason = rejectionReason || 'No reason provided';
     }
 
@@ -142,7 +191,7 @@ exports.approveResource = async (req, res) => {
 
     if (!resource) return res.status(404).json({ message: 'Resource not found' });
 
-    res.json({ success: true, message: `Resource ${status.toLowerCase()} successfully`, resource });
+    res.json({ success: true, message: `Resource ${resolvedStatus.toLowerCase()} successfully`, resource });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -155,9 +204,16 @@ exports.getStudentResources = async (req, res) => {
     if (!student) return res.status(404).json({ message: 'Student profile not found' });
 
     const resources = await Resource.find({
-      course: { $in: student.courses },
       status: 'Approved',
       visibility: 'Published',
+      $or: [
+        { audience: 'All' },
+        { audience: 'Course', course: { $in: student.courses } },
+        { audience: 'Grade', targetGrade: student.grade },
+        { audience: 'Student', targetStudents: student._id },
+        { audience: { $exists: false }, course: { $in: student.courses } },
+        { audience: null, course: { $in: student.courses } },
+      ],
     })
       .populate('course', 'name')
       .populate('uploadedBy', 'fullName')
