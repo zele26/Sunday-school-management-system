@@ -44,7 +44,12 @@ router.get('/my-courses', async (req, res) => {
       teacherIds.push(teacherDoc._id);
     }
 
-    const courses = await Course.find({ teacher: { $in: teacherIds } })
+    const courses = await Course.find({
+      $or: [
+        { teacher: { $in: teacherIds } },
+        { instructors: { $in: teacherIds } },
+      ],
+    })
       .populate('teacher', 'fullName email')
       .sort({ createdAt: -1 });
 
