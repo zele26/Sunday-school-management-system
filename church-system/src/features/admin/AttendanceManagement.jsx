@@ -66,6 +66,56 @@ const DAYS_OF_WEEK = [
   { value: 6, labelAm: 'ቅዳሜ (Saturday)', labelEn: 'Saturday' },
 ];
 
+// Return valid days of week for a shift:
+// - Day / Weekend ('weekend') -> Sat (6) & Sun (0)
+// - Night ('night')           -> Mon (1) to Fri (5)
+// - Distance / Assembly / Holiday / All -> all 7 days
+const getAllowedDaysForForm = ({ studentType, shift, sessionType }) => {
+  if (
+    studentType === 'distance' ||
+    studentType === 'all' ||
+    sessionType === 'assembly' ||
+    sessionType === 'holiday' ||
+    !shift ||
+    shift === 'all'
+  ) {
+    return DAYS_OF_WEEK;
+  }
+  if (shift === 'weekend') {
+    return DAYS_OF_WEEK.filter((d) => d.value === 0 || d.value === 6);
+  }
+  if (shift === 'night') {
+    return DAYS_OF_WEEK.filter((d) => d.value >= 1 && d.value <= 5);
+  }
+  return DAYS_OF_WEEK;
+};
+
+// Validate a YYYY-MM-DD date against the shift-day rule
+const getShiftDateValidationError = ({ dateStr, studentType, shift, sessionType }) => {
+  if (!dateStr) return null;
+  if (
+    studentType === 'distance' ||
+    studentType === 'all' ||
+    sessionType === 'assembly' ||
+    sessionType === 'holiday' ||
+    !shift ||
+    shift === 'all'
+  ) {
+    return null;
+  }
+  const d = new Date(`${dateStr}T12:00:00+03:00`);
+  if (Number.isNaN(d.getTime())) return null;
+  const day = d.getDay();
+  const dayName = DAYS_OF_WEEK.find((x) => x.value === day)?.labelAm || '';
+  if (shift === 'weekend' && day !== 0 && day !== 6) {
+    return `⚠️ የቀን / ቅዳሜና እሁድ (Weekend) ክፍል የሚኖረው ቅዳሜ እና እሁድ ብቻ ነው! የተመረጠው ቀን ${dayName} ነው።`;
+  }
+  if (shift === 'night' && (day === 0 || day === 6)) {
+    return `⚠️ የማታ ፈረቃ (Night) ክፍል የሚኖረው ከሰኞ እስከ ዓርብ ብቻ ነው! የተመረጠው ቀን ${dayName} ነው።`;
+  }
+  return null;
+};
+
 const AttendanceManagement = () => {
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('today'); // 'today' | 'schedules' | 'sessions' | 'rollcall' | 'single'
@@ -355,29 +405,51 @@ const AttendanceManagement = () => {
     if (activeTab === 'sessions') fetchSessions();
   }, [activeTab, fetchSessions]);
 
-  // Handle Save / Edit Schedule
+  // Handle Save / Edit Schedule (with duplicate conflict -> replace option)
+  const submitSchedulePayload = async (replaceExisting = false) => {
+    const endpoint = editingSchedule
+      ? `/api/education/attendance/schedules/${editingSchedule._id}`
+      : '/api/education/attendance/schedules';
+    const method = editingSchedule ? 'PUT' : 'POST';
+
+    const res = await apiFetch(endpoint, {
+      method,
+      body: JSON.stringify({ ...scheduleForm, replaceExisting }),
+    });
+
+    const data = await res.json();
+    if (res.ok && data.success) {
+      toast.success(
+        replaceExisting
+          ? 'ነባሩ መርሃ-ግብር ተሰርዞ በአዲሱ ተተክቷል!'
+          : editingSchedule
+          ? 'መርሃ-ግብሩ ተስተካክሏል'
+          : 'አዲስ ሳምንታዊ መርሃ-ግብር ተመዝግቧል'
+      );
+      setShowScheduleModal(false);
+      setEditingSchedule(null);
+      fetchSchedules();
+      return;
+    }
+
+    if (res.status === 409 && data.conflict && !replaceExisting) {
+      const existing = data.conflictingSchedule;
+      const confirmReplace = window.confirm(
+        `${data.message}\n\nነባሩን መርሃ-ግብር («${existing?.name || existing?.grade}» ${existing?.startTime}-${existing?.endTime}) አጥፍተው በአዲሱ መተካት ይፈልጋሉ?`
+      );
+      if (confirmReplace) {
+        await submitSchedulePayload(true);
+      }
+      return;
+    }
+
+    toast.error(data.message || 'ስህተት ተፈጥሯል');
+  };
+
   const handleSaveSchedule = async (e) => {
     e.preventDefault();
     try {
-      const endpoint = editingSchedule
-        ? `/api/education/attendance/schedules/${editingSchedule._id}`
-        : '/api/education/attendance/schedules';
-      const method = editingSchedule ? 'PUT' : 'POST';
-
-      const res = await apiFetch(endpoint, {
-        method,
-        body: JSON.stringify(scheduleForm),
-      });
-
-      const data = await res.json();
-      if (res.ok && data.success) {
-        toast.success(editingSchedule ? 'መርሃ-ግብሩ ተስተካክሏል' : 'አዲስ ሳምንታዊ መርሃ-ግብር ተመዝግቧል');
-        setShowScheduleModal(false);
-        setEditingSchedule(null);
-        fetchSchedules();
-      } else {
-        toast.error(data.message || 'ስህተት ተፈጥሯል');
-      }
+      await submitSchedulePayload(false);
     } catch (err) {
       toast.error('የኔትወርክ ስህተት ተፈጥሯል');
     }
@@ -396,27 +468,53 @@ const AttendanceManagement = () => {
     }
   };
 
-  // Handle Reschedule Session
+  // Handle Reschedule Session (with shift-day validation + conflict replace prompt)
+  const submitReschedule = async (replaceExisting = false) => {
+    if (!rescheduleModalSession) return;
+    const res = await apiFetch(`/api/education/attendance/sessions/${rescheduleModalSession._id}/reschedule`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        newDate: rescheduleDate,
+        newStartTime: rescheduleStartTime,
+        newEndTime: rescheduleEndTime,
+        reason: rescheduleReason,
+        replaceExisting,
+      }),
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      toast.success(replaceExisting ? 'ነባሩ ተሰርዞ ክፍለ-ጊዜው ተቀይሯል' : 'ክፍለ-ጊዜው ወደ ሌላ ቀን/ሰዓት ተቀይሯል');
+      setRescheduleModalSession(null);
+      fetchSessions();
+      return;
+    }
+    if (res.status === 409 && data.conflict && !replaceExisting) {
+      const existing = data.conflictingSession;
+      const confirmReplace = window.confirm(
+        `${data.message}\n\nነባሩን ክፍለ-ጊዜ («${existing?.title || existing?.grade}» ${existing?.sessionDate} ${existing?.startTime}-${existing?.endTime}) አጥፍተው መተካት ይፈልጋሉ?`
+      );
+      if (confirmReplace) {
+        await submitReschedule(true);
+      }
+      return;
+    }
+    toast.error(data.message || 'ስህተት ተፈጥሯል');
+  };
+
   const handleExecuteReschedule = async () => {
     if (!rescheduleModalSession) return;
+    const dateErr = getShiftDateValidationError({
+      dateStr: rescheduleDate,
+      studentType: rescheduleModalSession.studentType,
+      shift: rescheduleModalSession.shift,
+      sessionType: rescheduleModalSession.sessionType,
+    });
+    if (dateErr) {
+      toast.error(dateErr);
+      return;
+    }
     try {
-      const res = await apiFetch(`/api/education/attendance/sessions/${rescheduleModalSession._id}/reschedule`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          newDate: rescheduleDate,
-          newStartTime: rescheduleStartTime,
-          newEndTime: rescheduleEndTime,
-          reason: rescheduleReason,
-        }),
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        toast.success('ክፍለ-ጊዜው ወደ ሌላ ቀን/ሰዓት ተቀይሯል');
-        setRescheduleModalSession(null);
-        fetchSessions();
-      } else {
-        toast.error(data.message || 'ስህተት ተፈጥሯል');
-      }
+      await submitReschedule(false);
     } catch (err) {
       toast.error('የኔትወርክ ስህተት');
     }
@@ -486,22 +584,46 @@ const AttendanceManagement = () => {
     }
   };
 
-  // Handle Create Make-up Session
+  // Handle Create Make-up Session (with shift-day validation + duplicate conflict replace prompt)
+  const submitMakeupSession = async (replaceExisting = false) => {
+    const res = await apiFetch('/api/education/attendance/sessions/makeup', {
+      method: 'POST',
+      body: JSON.stringify({ ...makeupForm, replaceExisting }),
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      toast.success(replaceExisting ? 'ነባሩ ክፍለ-ጊዜ ተሰርዞ በአዲሱ ተተክቷል!' : 'ተጨማሪ/ማካካሻ ክፍለ-ጊዜ ተፈጥሯል');
+      setShowMakeupModal(false);
+      fetchSessions();
+      return;
+    }
+    if (res.status === 409 && data.conflict && !replaceExisting) {
+      const existing = data.conflictingSession;
+      const confirmReplace = window.confirm(
+        `${data.message}\n\nነባሩን ክፍለ-ጊዜ («${existing?.title || existing?.grade}» ${existing?.sessionDate} ${existing?.startTime}-${existing?.endTime}) አጥፍተው በአዲሱ መተካት ይፈልጋሉ?`
+      );
+      if (confirmReplace) {
+        await submitMakeupSession(true);
+      }
+      return;
+    }
+    toast.error(data.message || 'ስህተት ተፈጥሯል');
+  };
+
   const handleCreateMakeup = async (e) => {
     e.preventDefault();
+    const dateErr = getShiftDateValidationError({
+      dateStr: makeupForm.sessionDate,
+      studentType: makeupForm.studentType,
+      shift: makeupForm.shift,
+      sessionType: makeupForm.sessionType,
+    });
+    if (dateErr) {
+      toast.error(dateErr);
+      return;
+    }
     try {
-      const res = await apiFetch('/api/education/attendance/sessions/makeup', {
-        method: 'POST',
-        body: JSON.stringify(makeupForm),
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        toast.success('ተጨማሪ/ማካካሻ ክፍለ-ጊዜ ተፈጥሯል');
-        setShowMakeupModal(false);
-        fetchSessions();
-      } else {
-        toast.error(data.message || 'ስህተት ተፈጥሯል');
-      }
+      await submitMakeupSession(false);
     } catch (err) {
       toast.error('የኔትወርክ ስህተት');
     }
@@ -2189,7 +2311,18 @@ const AttendanceManagement = () => {
                     <select
                       value={scheduleForm.shift}
                       disabled={scheduleForm.studentType === 'distance'}
-                      onChange={(e) => setScheduleForm({ ...scheduleForm, shift: e.target.value })}
+                      onChange={(e) => {
+                        const newShift = e.target.value;
+                        const allowed = getAllowedDaysForForm({
+                          studentType: scheduleForm.studentType,
+                          shift: newShift,
+                          sessionType: scheduleForm.sessionType,
+                        });
+                        const nextDay = allowed.some((d) => d.value === Number(scheduleForm.dayOfWeek))
+                          ? scheduleForm.dayOfWeek
+                          : allowed[0].value;
+                        setScheduleForm({ ...scheduleForm, shift: newShift, dayOfWeek: nextDay });
+                      }}
                       className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold disabled:opacity-50"
                     >
                       <option value="weekend">☀️ የቀን / ቅዳሜ-እሁድ (Weekend)</option>
@@ -2266,7 +2399,18 @@ const AttendanceManagement = () => {
                       </label>
                       <select
                         value={scheduleForm.shift}
-                        onChange={(e) => setScheduleForm({ ...scheduleForm, shift: e.target.value })}
+                        onChange={(e) => {
+                          const newShift = e.target.value;
+                          const allowed = getAllowedDaysForForm({
+                            studentType: scheduleForm.studentType,
+                            shift: newShift,
+                            sessionType: scheduleForm.sessionType,
+                          });
+                          const nextDay = allowed.some((d) => d.value === Number(scheduleForm.dayOfWeek))
+                            ? scheduleForm.dayOfWeek
+                            : allowed[0].value;
+                          setScheduleForm({ ...scheduleForm, shift: newShift, dayOfWeek: nextDay });
+                        }}
                         className="w-full p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold"
                       >
                         <option value="weekend">☀️ የቀን ፈረቃ ብቻ (Weekend)</option>
@@ -2297,14 +2441,26 @@ const AttendanceManagement = () => {
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <div className="sm:col-span-2">
                   <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
-                    የሳምንቱ ቀን
+                    የሳምንቱ ቀን{' '}
+                    {scheduleForm.studentType === 'regular' &&
+                      scheduleForm.sessionType !== 'assembly' &&
+                      scheduleForm.sessionType !== 'holiday' &&
+                      scheduleForm.shift === 'weekend' && (
+                        <span className="text-[10px] text-amber-600 font-bold">(ቅዳሜ እና እሁድ ብቻ)</span>
+                      )}
+                    {scheduleForm.studentType === 'regular' &&
+                      scheduleForm.sessionType !== 'assembly' &&
+                      scheduleForm.sessionType !== 'holiday' &&
+                      scheduleForm.shift === 'night' && (
+                        <span className="text-[10px] text-indigo-600 font-bold">(ከሰኞ እስከ ዓርብ ብቻ)</span>
+                      )}
                   </label>
                   <select
                     value={scheduleForm.dayOfWeek}
                     onChange={(e) => setScheduleForm({ ...scheduleForm, dayOfWeek: Number(e.target.value) })}
                     className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
                   >
-                    {DAYS_OF_WEEK.map((d) => (
+                    {getAllowedDaysForForm(scheduleForm).map((d) => (
                       <option key={d.value} value={d.value}>
                         {d.labelAm}
                       </option>
@@ -2484,6 +2640,19 @@ const AttendanceManagement = () => {
                   onChange={(e) => setRescheduleDate(e.target.value)}
                   className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
                 />
+                {(() => {
+                  const err = getShiftDateValidationError({
+                    dateStr: rescheduleDate,
+                    studentType: rescheduleModalSession.studentType,
+                    shift: rescheduleModalSession.shift,
+                    sessionType: rescheduleModalSession.sessionType,
+                  });
+                  return err ? (
+                    <p className="mt-1.5 text-[11px] font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-xl p-2">
+                      {err}
+                    </p>
+                  ) : null;
+                })()}
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -2870,6 +3039,20 @@ const AttendanceManagement = () => {
                   />
                 </div>
               </div>
+
+              {(() => {
+                const err = getShiftDateValidationError({
+                  dateStr: makeupForm.sessionDate,
+                  studentType: makeupForm.studentType,
+                  shift: makeupForm.shift,
+                  sessionType: makeupForm.sessionType,
+                });
+                return err ? (
+                  <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-300">
+                    {err}
+                  </div>
+                ) : null;
+              })()}
 
               <div>
                 <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">

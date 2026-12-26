@@ -83,6 +83,173 @@ const isTakerAuthorized = (user, session) => {
   return false;
 };
 
+// Helper: Get Ethiopian-timezone-safe dayOfWeek (0=Sun..6=Sat) from YYYY-MM-DD
+const getDayOfWeekFromDateString = (dateStr) => {
+  if (!dateStr) return null;
+  const clean = String(dateStr).trim();
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(clean)
+    ? new Date(`${clean}T12:00:00+03:00`)
+    : new Date(clean);
+  return Number.isNaN(d.getTime()) ? null : d.getDay();
+};
+
+const DAY_NAMES_AM = ['እሑድ (Sunday)', 'ሰኞ (Monday)', 'ማክሰኞ (Tuesday)', 'ረቡዕ (Wednesday)', 'ሐሙስ (Thursday)', 'ዓርብ (Friday)', 'ቅዳሜ (Saturday)'];
+
+// Helper: Enforce Shift-Day schedule policy:
+//  - Day / Weekend shift ('weekend' / 'day') -> ONLY Saturday (6) & Sunday (0)
+//  - Night shift ('night')                   -> ONLY Monday (1) to Friday (5)
+//  - Exempt: Distance track, All-School Assembly, Spiritual Holiday, or shift === 'all'
+const validateShiftDayRule = ({ studentType, shift, sessionType, dayOfWeek, startTime, endTime }) => {
+  if (startTime && endTime) {
+    const startMin = parseTimeToMinutes(startTime);
+    const endMin = parseTimeToMinutes(endTime);
+    if (startMin !== null && endMin !== null && startMin >= endMin) {
+      return {
+        valid: false,
+        message: `⚠️ የመጀመሪያ ሰዓት (${startTime}) ከማለቂያ ሰዓት (${endTime}) በፊት መሆን አለበት።`,
+      };
+    }
+  }
+
+  const sType = String(studentType || 'regular').toLowerCase().trim();
+  const sTypeMode = String(sessionType || 'standard').toLowerCase().trim();
+  if (sType === 'distance' || sType === 'all' || sTypeMode === 'assembly' || sTypeMode === 'holiday') {
+    return { valid: true };
+  }
+
+  const day = Number(dayOfWeek);
+  if (Number.isNaN(day) || day < 0 || day > 6) {
+    return { valid: false, message: '⚠️ ትክክለኛ የሳምንቱን ቀን ይምረጡ።' };
+  }
+
+  const normShift = normalizeShift(shift);
+  if (!normShift || normShift === 'all') {
+    return { valid: true };
+  }
+
+  const dayLabel = DAY_NAMES_AM[day] || `Day ${day}`;
+
+  // Weekend / Day classes -> ONLY Saturday (6) & Sunday (0)
+  if (normShift === 'weekend') {
+    if (day !== 0 && day !== 6) {
+      return {
+        valid: false,
+        message: `⚠️ የቀን / ቅዳሜና እሁድ (Weekend) ክፍል የሚኖረው ቅዳሜ እና እሁድ ብቻ ነው! ${dayLabel} ላይ መመደብ አይቻልም።`,
+      };
+    }
+  }
+
+  // Night classes -> ONLY Monday (1) to Friday (5)
+  if (normShift === 'night') {
+    if (day === 0 || day === 6) {
+      return {
+        valid: false,
+        message: `⚠️ የማታ ፈረቃ (Night) ክፍል የሚኖረው ከሰኞ እስከ ዓርብ ብቻ ነው! ${dayLabel} ላይ መመደብ አይቻልም።`,
+      };
+    }
+  }
+
+  return { valid: true };
+};
+
+// Helper: Extract normalized set of target grades for a session or schedule
+const getNormalizedTargetGradeSet = (item) => {
+  const sTypeMode = String(item?.sessionType || 'standard').toLowerCase();
+  if (sTypeMode === 'assembly' || sTypeMode === 'holiday') {
+    return { allGrades: true, grades: new Set() };
+  }
+
+  const rawList = [];
+  if (item?.isCombinedSession && Array.isArray(item.targetGrades) && item.targetGrades.length > 0) {
+    rawList.push(...item.targetGrades);
+  } else if (item?.grade) {
+    rawList.push(item.grade);
+  }
+
+  const grades = new Set();
+  for (const g of rawList) {
+    const lower = String(g || '').toLowerCase().trim();
+    if (lower === 'all' || lower === 'ጥምር' || lower === 'combined' || g === 'ጠቅላላ ጉባኤ') {
+      return { allGrades: true, grades: new Set() };
+    }
+    const norm = normalizeGrade(g);
+    if (norm) grades.add(norm);
+  }
+  return { allGrades: false, grades };
+};
+
+// Helper: Check if two schedules/sessions target any overlapping class + shift
+const doClassTargetsOverlap = (a, b) => {
+  const aTrack = String(a?.studentType || 'regular').toLowerCase();
+  const bTrack = String(b?.studentType || 'regular').toLowerCase();
+  if (aTrack !== 'all' && bTrack !== 'all' && aTrack !== bTrack) {
+    return false;
+  }
+
+  // Compare shifts for regular track
+  if (aTrack !== 'distance' && bTrack !== 'distance') {
+    const aShift = normalizeShift(a?.shift || 'weekend');
+    const bShift = normalizeShift(b?.shift || 'weekend');
+    if (aShift && bShift && aShift !== 'all' && bShift !== 'all' && aShift !== bShift) {
+      return false;
+    }
+  }
+
+  const gA = getNormalizedTargetGradeSet(a);
+  const gB = getNormalizedTargetGradeSet(b);
+  if (gA.allGrades || gB.allGrades) return true;
+  for (const g of gA.grades) {
+    if (gB.grades.has(g)) return true;
+  }
+  return false;
+};
+
+// Helper: Check if two HH:MM time windows overlap (startA < endB && endA > startB)
+const doTimeRangesOverlap = (startA, endA, startB, endB) => {
+  const sA = parseTimeToMinutes(startA);
+  const eA = parseTimeToMinutes(endA);
+  const sB = parseTimeToMinutes(startB);
+  const eB = parseTimeToMinutes(endB);
+  if (sA === null || eA === null || sB === null || eB === null) {
+    return String(startA) === String(startB) && String(endA) === String(endB);
+  }
+  return sA < eB && eA > sB;
+};
+
+// Helper: Find conflicting active ClassSessions on the same date + overlapping time + same class/shift
+const findConflictingSessions = async (candidate, excludeId = null) => {
+  const query = {
+    sessionDate: candidate.sessionDate,
+    status: { $ne: 'cancelled' },
+  };
+  if (excludeId && mongoose.Types.ObjectId.isValid(excludeId)) {
+    query._id = { $ne: excludeId };
+  }
+  const sameDaySessions = await ClassSession.find(query);
+  return sameDaySessions.filter(
+    (existing) =>
+      doClassTargetsOverlap(candidate, existing) &&
+      doTimeRangesOverlap(candidate.startTime, candidate.endTime, existing.startTime, existing.endTime)
+  );
+};
+
+// Helper: Find conflicting active ClassSchedules on the same dayOfWeek + overlapping time + same class/shift
+const findConflictingSchedules = async (candidate, excludeId = null) => {
+  const query = {
+    dayOfWeek: Number(candidate.dayOfWeek),
+    isActive: true,
+  };
+  if (excludeId && mongoose.Types.ObjectId.isValid(excludeId)) {
+    query._id = { $ne: excludeId };
+  }
+  const sameDaySchedules = await ClassSchedule.find(query);
+  return sameDaySchedules.filter(
+    (existing) =>
+      doClassTargetsOverlap(candidate, existing) &&
+      doTimeRangesOverlap(candidate.startTime, candidate.endTime, existing.startTime, existing.endTime)
+  );
+};
+
 // Helper: Get local date string YYYY-MM-DD
 const getLocalDateString = (d = new Date()) => {
   const date = new Date(d);
@@ -102,8 +269,7 @@ exports.getTodayAuthorizedSessions = async (req, res) => {
 
     const ethTime = getEthiopianTimeInfo();
     const queryDate = req.query.date || ethTime.dateString;
-    const targetDateObj = new Date(queryDate);
-    const dayOfWeek = targetDateObj.getDay(); // 0 = Sun, 1 = Mon, ..., 6 = Sat
+    const dayOfWeek = getDayOfWeekFromDateString(queryDate); // 0 = Sun, 1 = Mon, ..., 6 = Sat
 
     // 1. Auto-generate sessions from recurring schedules if not already generated for queryDate
     const recurringSchedules = await ClassSchedule.find({
@@ -112,12 +278,42 @@ exports.getTodayAuthorizedSessions = async (req, res) => {
     });
 
     for (const schedule of recurringSchedules) {
+      // Guard: Never auto-generate a session if a legacy schedule violates the shift-day rule
+      // (e.g. Weekend/Day class scheduled on Wed, or Night class scheduled on Sat/Sun)
+      const shiftCheck = validateShiftDayRule({
+        studentType: schedule.studentType,
+        shift: schedule.shift,
+        sessionType: schedule.sessionType,
+        dayOfWeek,
+        startTime: schedule.startTime,
+        endTime: schedule.endTime,
+      });
+      if (!shiftCheck.valid) {
+        continue;
+      }
+
       const existingSession = await ClassSession.findOne({
         sessionDate: queryDate,
         scheduleId: schedule._id,
       });
 
-      if (!existingSession) {
+      if (existingSession) continue;
+
+      // Guard: Prevent redundant/overlapping session for the same class/shift/date/time
+      const conflicts = await findConflictingSessions({
+        sessionDate: queryDate,
+        startTime: schedule.startTime,
+        endTime: schedule.endTime,
+        grade: schedule.grade,
+        targetGrades: schedule.targetGrades,
+        studentType: schedule.studentType,
+        shift: schedule.shift,
+        isCombinedSession: schedule.isCombinedSession,
+        sessionType: schedule.sessionType,
+      });
+      if (conflicts.length > 0) continue;
+
+      {
         // Calculate expected active student count for this grade/shift/combined targets
         const expectedCount = await Student.countDocuments(getExpectedStudentsQuery(schedule));
 
@@ -1205,6 +1401,55 @@ exports.createSchedule = async (req, res) => {
     const sShift = sType === 'distance' ? '' : (shift || 'weekend');
     const isComb = isCombinedSession || sessionType === 'assembly' || sessionType === 'holiday' || sessionType === 'combined';
 
+    // Enforce Shift-Day rule (Day/Weekend -> Sat/Sun only, Night -> Mon-Fri only)
+    const shiftRuleCheck = validateShiftDayRule({
+      studentType: sType,
+      shift: sShift,
+      sessionType: sessionType || 'standard',
+      dayOfWeek: Number(dayOfWeek),
+      startTime,
+      endTime,
+    });
+    if (!shiftRuleCheck.valid) {
+      return res.status(400).json({ success: false, message: shiftRuleCheck.message });
+    }
+
+    // Prevent redundant/overlapping recurring schedule for same class + shift + dayOfWeek + time
+    const conflictingSchedules = await findConflictingSchedules({
+      dayOfWeek: Number(dayOfWeek),
+      startTime,
+      endTime,
+      grade,
+      targetGrades: Array.isArray(targetGrades) ? targetGrades : [],
+      studentType: sType,
+      shift: sShift,
+      isCombinedSession: isComb,
+      sessionType: sessionType || 'standard',
+    });
+
+    if (conflictingSchedules.length > 0) {
+      if (req.body.replaceExisting === true) {
+        const idsToDelete = conflictingSchedules.map((c) => c._id);
+        await ClassSchedule.deleteMany({ _id: { $in: idsToDelete } });
+      } else {
+        const existing = conflictingSchedules[0];
+        return res.status(409).json({
+          success: false,
+          conflict: true,
+          conflictingSchedule: {
+            _id: existing._id,
+            name: existing.name,
+            grade: existing.grade,
+            shift: existing.shift,
+            dayOfWeek: existing.dayOfWeek,
+            startTime: existing.startTime,
+            endTime: existing.endTime,
+          },
+          message: `⚠️ በዚህ ቀንና ሰዓት (${existing.startTime}-${existing.endTime}) ለዚህ ክፍል ቀድሞ የተመዘገበ መርሃ-ግብር አለ («${existing.name || existing.grade}»)። ነባሩን መሰረዝ ወይም መተካት ያስፈልጋል።`,
+        });
+      }
+    }
+
     const shiftLabel = sType === 'distance' ? 'የርቀት' : sShift === 'night' ? 'የማታ ፈረቃ' : 'የቀን ፈረቃ';
 
     let defaultName = name;
@@ -1259,9 +1504,59 @@ exports.createSchedule = async (req, res) => {
 exports.updateSchedule = async (req, res) => {
   try {
     const { id } = req.params;
-    const isComb = req.body.isCombinedSession || req.body.sessionType === 'assembly' || req.body.sessionType === 'holiday' || req.body.sessionType === 'combined';
+    const existingSchedule = await ClassSchedule.findById(id);
+    if (!existingSchedule) {
+      return res.status(404).json({ success: false, message: 'Schedule not found.' });
+    }
+
+    const merged = {
+      grade: req.body.grade ?? existingSchedule.grade,
+      studentType: req.body.studentType ?? existingSchedule.studentType,
+      shift: req.body.shift ?? existingSchedule.shift,
+      sessionType: req.body.sessionType ?? existingSchedule.sessionType,
+      targetGrades: req.body.targetGrades ?? existingSchedule.targetGrades,
+      dayOfWeek: req.body.dayOfWeek !== undefined ? Number(req.body.dayOfWeek) : existingSchedule.dayOfWeek,
+      startTime: req.body.startTime ?? existingSchedule.startTime,
+      endTime: req.body.endTime ?? existingSchedule.endTime,
+    };
+    const isComb =
+      req.body.isCombinedSession ??
+      (merged.sessionType === 'assembly' || merged.sessionType === 'holiday' || merged.sessionType === 'combined' || existingSchedule.isCombinedSession);
+    merged.isCombinedSession = isComb;
+
+    // Enforce Shift-Day rule on schedule edits
+    const shiftRuleCheck = validateShiftDayRule(merged);
+    if (!shiftRuleCheck.valid) {
+      return res.status(400).json({ success: false, message: shiftRuleCheck.message });
+    }
+
+    // Prevent redundant/overlapping schedule when editing
+    const conflictingSchedules = await findConflictingSchedules(merged, id);
+    if (conflictingSchedules.length > 0) {
+      if (req.body.replaceExisting === true) {
+        await ClassSchedule.deleteMany({ _id: { $in: conflictingSchedules.map((c) => c._id) } });
+      } else {
+        const existing = conflictingSchedules[0];
+        return res.status(409).json({
+          success: false,
+          conflict: true,
+          conflictingSchedule: {
+            _id: existing._id,
+            name: existing.name,
+            grade: existing.grade,
+            shift: existing.shift,
+            dayOfWeek: existing.dayOfWeek,
+            startTime: existing.startTime,
+            endTime: existing.endTime,
+          },
+          message: `⚠️ በዚህ ቀንና ሰዓት (${existing.startTime}-${existing.endTime}) ሌላ ተመሳሳይ መርሃ-ግብር («${existing.name || existing.grade}») አለ።`,
+        });
+      }
+    }
+
+    const { replaceExisting: _ignore, ...cleanBody } = req.body;
     const payload = {
-      ...req.body,
+      ...cleanBody,
       isCombinedSession: isComb,
     };
 
@@ -1382,6 +1677,58 @@ exports.createMakeUpSession = async (req, res) => {
     const shiftLabel = sType === 'distance' ? 'የርቀት' : sShift === 'night' ? 'የማታ ፈረቃ' : 'የቀን ፈረቃ';
     const isComb = isCombinedSession || sessionType === 'assembly' || sessionType === 'holiday' || sessionType === 'combined';
 
+    // 1. Enforce Shift-Day rule (Day/Weekend -> Sat/Sun only, Night -> Mon-Fri only)
+    const dayOfWeek = getDayOfWeekFromDateString(sessionDate);
+    const shiftRuleCheck = validateShiftDayRule({
+      studentType: sType,
+      shift: sShift,
+      sessionType: sessionType || 'standard',
+      dayOfWeek,
+      startTime,
+      endTime,
+    });
+    if (!shiftRuleCheck.valid) {
+      return res.status(400).json({ success: false, message: shiftRuleCheck.message });
+    }
+
+    // 2. Prevent redundant / overlapping session on same date + overlapping time + same class/shift
+    const conflictingSessions = await findConflictingSessions({
+      sessionDate,
+      startTime,
+      endTime,
+      grade,
+      targetGrades: Array.isArray(targetGrades) ? targetGrades : [],
+      studentType: sType,
+      shift: sShift,
+      isCombinedSession: isComb,
+      sessionType: sessionType || 'standard',
+    });
+
+    if (conflictingSessions.length > 0) {
+      if (req.body.replaceExisting === true) {
+        const conflictIds = conflictingSessions.map((c) => c._id);
+        await ClassSession.deleteMany({ _id: { $in: conflictIds } });
+        await Attendance.deleteMany({ sessionId: { $in: conflictIds } });
+      } else {
+        const existing = conflictingSessions[0];
+        return res.status(409).json({
+          success: false,
+          conflict: true,
+          conflictingSession: {
+            _id: existing._id,
+            title: existing.title,
+            grade: existing.grade,
+            shift: existing.shift,
+            sessionDate: existing.sessionDate,
+            startTime: existing.startTime,
+            endTime: existing.endTime,
+            status: existing.status,
+          },
+          message: `⚠️ በ${existing.sessionDate} (${existing.startTime}-${existing.endTime}) ለዚህ ክፍል ቀድሞ የተፈጠረ ክፍለ-ጊዜ አለ («${existing.title || existing.grade}»)። ነባሩን መሰረዝ ወይም መተካት ያስፈልጋል።`,
+        });
+      }
+    }
+
     const sessionPayload = {
       grade,
       studentType: sType,
@@ -1449,11 +1796,68 @@ exports.createMakeUpSession = async (req, res) => {
 exports.rescheduleSession = async (req, res) => {
   try {
     const { id } = req.params;
-    const { newDate, newStartTime, newEndTime, reason } = req.body;
+    const { newDate, newStartTime, newEndTime, reason, replaceExisting } = req.body;
 
     const session = await ClassSession.findById(id);
     if (!session) {
       return res.status(404).json({ success: false, message: 'Session not found.' });
+    }
+
+    const targetDate = newDate || session.sessionDate;
+    const targetStart = newStartTime || session.startTime;
+    const targetEnd = newEndTime || session.endTime;
+
+    // 1. Validate Shift-Day rule for targetDate
+    const dayOfWeek = getDayOfWeekFromDateString(targetDate);
+    const shiftRuleCheck = validateShiftDayRule({
+      studentType: session.studentType,
+      shift: session.shift,
+      sessionType: session.sessionType,
+      dayOfWeek,
+      startTime: targetStart,
+      endTime: targetEnd,
+    });
+    if (!shiftRuleCheck.valid) {
+      return res.status(400).json({ success: false, message: shiftRuleCheck.message });
+    }
+
+    // 2. Prevent overlapping session on targetDate + target time
+    const conflictingSessions = await findConflictingSessions(
+      {
+        sessionDate: targetDate,
+        startTime: targetStart,
+        endTime: targetEnd,
+        grade: session.grade,
+        targetGrades: session.targetGrades,
+        studentType: session.studentType,
+        shift: session.shift,
+        isCombinedSession: session.isCombinedSession,
+        sessionType: session.sessionType,
+      },
+      session._id
+    );
+
+    if (conflictingSessions.length > 0) {
+      if (replaceExisting === true) {
+        const conflictIds = conflictingSessions.map((c) => c._id);
+        await ClassSession.deleteMany({ _id: { $in: conflictIds } });
+        await Attendance.deleteMany({ sessionId: { $in: conflictIds } });
+      } else {
+        const existing = conflictingSessions[0];
+        return res.status(409).json({
+          success: false,
+          conflict: true,
+          conflictingSession: {
+            _id: existing._id,
+            title: existing.title,
+            grade: existing.grade,
+            sessionDate: existing.sessionDate,
+            startTime: existing.startTime,
+            endTime: existing.endTime,
+          },
+          message: `⚠️ በ${existing.sessionDate} (${existing.startTime}-${existing.endTime}) ቀድሞ የተፈጠረ ክፍለ-ጊዜ አለ («${existing.title || existing.grade}»)። ነባሩን መሰረዝ ወይም መተካት ያስፈልጋል።`,
+        });
+      }
     }
 
     const oldDate = session.sessionDate;
