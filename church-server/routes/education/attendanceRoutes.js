@@ -9,6 +9,7 @@ const User = require('../../models/User');
 const StudentProfile = require('../../models/education/StudentProfile');
 const Course = require('../../models/education/Course');
 const ClassSession = require('../../models/education/ClassSession');
+const { getUtcDayRange } = require('../../services/sessionAutoCloseService');
 
 const escapeRegex = (s) => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -522,17 +523,12 @@ router.post('/manual', authorize('admin', 'teacher'), async (req, res) => {
       }
     }
 
-    // Determine the exact attendance date
-    let attendanceDate;
-    if (targetSession && targetSession.sessionDate) {
-      attendanceDate = new Date(targetSession.sessionDate);
-      attendanceDate.setHours(0, 0, 0, 0);
-    } else {
-      attendanceDate = customDate ? new Date(customDate) : new Date();
-      attendanceDate.setHours(0, 0, 0, 0);
-    }
-    const nextDay = new Date(attendanceDate);
-    nextDay.setDate(nextDay.getDate() + 1);
+    // Determine the exact attendance date (UTC-safe — immune to server OS timezone like Europe/Berlin)
+    const { start: attendanceDate, end: nextDay, canonicalDate } = getUtcDayRange(
+      targetSession && targetSession.sessionDate
+        ? targetSession.sessionDate
+        : (customDate || new Date())
+    );
 
     const targetStatus = forcedStatus || 'Present';
     const targetReason = excuseReason || note || '';
@@ -703,7 +699,7 @@ router.post('/manual', authorize('admin', 'teacher'), async (req, res) => {
         courseName,
         teacher: teacher || (targetSession ? req.user._id : null),
         teacherName: teacherName || req.user.fullName || '',
-        date: attendanceDate,
+        date: canonicalDate,
         checkInTime: customDate ? new Date(customDate) : new Date(),
         scannedAt: new Date(),
         scanMethod: 'manual_override',
@@ -863,16 +859,18 @@ router.get('/report', authorize('admin', 'teacher'), async (req, res) => {
       .populate('course', 'name code')
       .populate('teacher', 'fullName')
       .populate('recordedBy', 'fullName')
-      .populate('sessionId', 'title grade sessionDate startTime endTime sessionType')
+      .populate('sessionId', 'title grade sessionDate startTime endTime sessionType status')
       .sort({ date: -1, checkInTime: -1 })
       .lean();
 
     // STRICT DEDUPLICATION: If a student has duplicate records for the same session or date,
-    // ensure non-Absent status ('Present', 'Late', 'Excused') ALWAYS takes priority over 'Absent'
+    // ensure non-Absent status ('Present', 'Late', 'Excused') ALWAYS takes priority over 'Absent',
+    // and exclude any records linked to cancelled sessions.
     const deduplicatedMap = new Map();
     const duplicateIdsToPurge = [];
 
     for (const a of rawAttendances) {
+      if (a.sessionId && a.sessionId.status === 'cancelled') continue;
       const studentKey = a.student?._id ? a.student._id.toString() : (a.student ? a.student.toString() : (a.studentName || ''));
       const sessionKey = a.sessionId?._id ? a.sessionId._id.toString() : (a.sessionId || a.session || (a.date ? getEatDateString(a.date) : ''));
       const dedupeKey = `${studentKey}__${sessionKey}`;
@@ -911,8 +909,10 @@ router.get('/report', authorize('admin', 'teacher'), async (req, res) => {
     const excused = attendances.filter(a => a.status === 'Excused').length;
     const distance = attendances.filter(a => String(a.studentType || a.student?.studentType || '').toLowerCase() === 'distance').length;
     const regular = total - distance;
-    const attendanceRate = total > 0 ? Math.round(((present + late) / total) * 100) : 0;
-    const onTimeRate = total > 0 ? Math.round((present / total) * 100) : 0;
+    // Approved Excused leave should NOT penalize attendance rate
+    const countable = present + late + absent;
+    const attendanceRate = countable > 0 ? Math.round(((present + late) / countable) * 100) : (total > 0 ? 100 : 0);
+    const onTimeRate = countable > 0 ? Math.round((present / countable) * 100) : (total > 0 ? 100 : 0);
 
     // Grade / Class breakdown
     const byGrade = {};

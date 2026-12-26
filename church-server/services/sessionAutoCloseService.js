@@ -157,6 +157,44 @@ const isShiftAllowed = (studentShiftRaw, sessionShiftRaw, targetShiftsRaw = []) 
   return studentShift === sessionShift;
 };
 
+// Helper: Parse YYYY-MM-DD (or Date) into UTC-safe day boundaries and a timezone-proof canonical noon UTC Date.
+// Immune to server OS timezone (e.g. Europe/Berlin) so Attendance.date NEVER drifts off by 1 day.
+const getUtcDayRange = (dateStrOrDate) => {
+  let isoDate;
+  if (typeof dateStrOrDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(dateStrOrDate.trim())) {
+    isoDate = dateStrOrDate.trim().slice(0, 10);
+  } else {
+    const d = dateStrOrDate ? new Date(dateStrOrDate) : new Date();
+    isoDate = Number.isNaN(d.getTime()) ? getEthiopianTimeInfo().dateString : getEthiopianTimeInfo(d).dateString;
+  }
+  const start = new Date(`${isoDate}T00:00:00.000Z`);
+  const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+  const canonicalDate = new Date(`${isoDate}T12:00:00.000Z`);
+  return { isoDate, start, end, canonicalDate };
+};
+
+// Helper: Build flexible grade/batch match conditions for a grade string (e.g. "Grade 10" matches "Grade 10", "grade 10", "10ኛ ክፍል")
+const buildGradeMatchConditions = (rawGrade) => {
+  if (!rawGrade) return [];
+  const trimmed = String(rawGrade).trim();
+  const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const exactCi = new RegExp(`^\\s*${escaped}\\s*$`, 'i');
+  const numMatch = trimmed.match(/\d+/);
+  const conditions = [{ grade: exactCi }, { batch: exactCi }];
+  if (numMatch) {
+    const num = numMatch[0];
+    const isBatch = trimmed.toLowerCase().includes('batch') || trimmed.includes('ዙር');
+    if (isBatch) {
+      const batchRx = new RegExp(`^\\s*(?:batch\\s*${num}|ዙር\\s*${num}|${num}\\s*ኛ\\s*ዙር)\\s*$`, 'i');
+      conditions.push({ grade: batchRx }, { batch: batchRx });
+    } else {
+      const gradeRx = new RegExp(`^\\s*(?:grade\\s*${num}|${num}\\s*ኛ(?:\\s*ክፍል)?|${num})\\s*$`, 'i');
+      conditions.push({ grade: gradeRx }, { batch: gradeRx });
+    }
+  }
+  return conditions;
+};
+
 // Helper: Build query for expected active students based on grade, studentType, shift, and multi-grade targetGrades
 const getExpectedStudentsQuery = (sessionOrSchedule) => {
   const isCombined =
@@ -174,17 +212,17 @@ const getExpectedStudentsQuery = (sessionOrSchedule) => {
 
   let query = {};
 
-  // 1. Grade filter
+  // 1. Grade filter (case-insensitive & format-tolerant)
   if (isCombined) {
     if (targetGrades.length > 0 && !targetGrades.some((g) => g.toLowerCase() === 'all')) {
       const orConditions = [];
       targetGrades.forEach((g) => {
-        orConditions.push({ grade: g }, { batch: g });
+        orConditions.push(...buildGradeMatchConditions(g));
       });
-      query.$or = orConditions;
+      if (orConditions.length > 0) query.$or = orConditions;
     }
   } else if (sessionOrSchedule.grade && sessionOrSchedule.grade.toLowerCase() !== 'all') {
-    query.$or = [{ grade: sessionOrSchedule.grade }, { batch: sessionOrSchedule.grade }];
+    query.$or = buildGradeMatchConditions(sessionOrSchedule.grade);
   }
 
   // 2. Student Type filter
@@ -206,7 +244,8 @@ const getExpectedStudentsQuery = (sessionOrSchedule) => {
     }
   }
 
-  // 3. Shift filter (Regular students)
+  // 3. Shift filter (Regular students) — regex-based so 'night', 'Night', 'የማታ', 'የማታ ፈረቃ' are ALWAYS consistent
+  const nightRegex = /night|ማታ/i;
   if (targetShifts.length > 0) {
     const normalizedTargets = targetShifts.map((s) => normalizeShift(s));
     const hasAllShifts = normalizedTargets.includes('all');
@@ -215,21 +254,21 @@ const getExpectedStudentsQuery = (sessionOrSchedule) => {
 
     if (!hasAllShifts && !(hasWeekend && hasNight)) {
       if (hasNight) {
-        query.shift = { $in: ['night', 'Night', 'የማታ', 'ማታ'] };
+        query.shift = nightRegex;
       } else if (hasWeekend) {
         query.$and = (query.$and || []).concat([
-          { shift: { $nin: ['night', 'Night', 'የማታ', 'ማታ'] } },
+          { shift: { $not: nightRegex } },
         ]);
       }
     }
   } else if (sessionOrSchedule.shift) {
     const normShift = normalizeShift(sessionOrSchedule.shift);
     if (normShift === 'night') {
-      query.shift = { $in: ['night', 'Night', 'የማታ', 'ማታ'] };
+      query.shift = nightRegex;
     } else if (normShift !== 'all') {
       // Day / Weekend session
       query.$and = (query.$and || []).concat([
-        { shift: { $nin: ['night', 'Night', 'የማታ', 'ማታ'] } },
+        { shift: { $not: nightRegex } },
       ]);
     }
   }
@@ -245,10 +284,7 @@ const autoCloseSingleSession = async (session) => {
 
   try {
     const expectedStudents = await Student.find(getExpectedStudentsQuery(session));
-    const sessionDateStart = new Date(session.sessionDate);
-    sessionDateStart.setHours(0, 0, 0, 0);
-    const sessionDateEnd = new Date(sessionDateStart);
-    sessionDateEnd.setDate(sessionDateEnd.getDate() + 1);
+    const { start: sessionDateStart, end: sessionDateEnd, canonicalDate } = getUtcDayRange(session.sessionDate);
 
     // Find all existing records for this session or on this session date for these students
     const existingRecords = await Attendance.find({
@@ -275,6 +311,38 @@ const autoCloseSingleSession = async (session) => {
     }
 
     const now = new Date();
+
+    // SAFEGUARD: If ZERO students had a real check-in (Present / Late / Excused),
+    // do NOT auto-mark the entire class Absent (prevents mass false absences on holidays,
+    // cancelled classes, or days when QR scanning wasn't used). Auto-cancel instead.
+    const hasRealCheckIn = existingRecords.some(
+      (r) => r.status === 'Present' || r.status === 'Late' || r.status === 'Excused'
+    );
+    if (!hasRealCheckIn) {
+      await Attendance.deleteMany({
+        sessionId: session._id,
+        status: 'Absent',
+        scanMethod: 'auto_absent_on_close',
+      }).catch(() => {});
+
+      session.status = 'cancelled';
+      session.cancelledAt = now;
+      session.cancellationReason =
+        'Auto-cancelled: 0 check-ins recorded before session ended (ምንም ተማሪ ስላልተመዘገበ በራስ-ሰር ተሰርዟል)';
+      session.stats = {
+        expectedCount: expectedStudents.length,
+        presentCount: 0,
+        lateCount: 0,
+        absentCount: 0,
+        excusedCount: 0,
+      };
+      await session.save();
+      console.log(
+        `🚫 Auto-cancelled empty session (0 check-ins, skipped false absences): ${session.title || session.grade} (${session.sessionDate} ${session.startTime}-${session.endTime})`
+      );
+      return session;
+    }
+
     const absentRecords = [];
 
     for (const student of expectedStudents) {
@@ -291,7 +359,7 @@ const autoCloseSingleSession = async (session) => {
           shift: student.shift || '',
           teacher: session.openedBy || session.assignedTakers?.[0] || null,
           teacherName: 'Auto System',
-          date: sessionDateStart,
+          date: canonicalDate,
           checkInTime: now,
           scannedAt: now,
           scanMethod: 'auto_absent_on_close',
@@ -400,6 +468,7 @@ const startSessionAutoCloseWorker = () => {
 
 module.exports = {
   getEthiopianTimeInfo,
+  getUtcDayRange,
   parseTimeToMinutes,
   formatMinutesToHHMM,
   getSessionTimeWindowStatus,
