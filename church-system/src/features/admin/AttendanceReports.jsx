@@ -606,8 +606,10 @@ const AttendanceReports = () => {
   const absentCount = filteredRecords.filter((r) => r.status === 'Absent').length;
   const regularCount = filteredRecords.filter((r) => (r.studentType || r.student?.studentType || 'regular').toLowerCase() !== 'distance').length;
   const distanceCount = totalCount - regularCount;
-  const attendanceRate = totalCount > 0 ? Math.round(((presentCount + lateCount) / totalCount) * 100) : 0;
-  const onTimeRate = totalCount > 0 ? Math.round((presentCount / totalCount) * 100) : 0;
+  // Approved Excused leave does not penalize attendance rate
+  const countableTotal = presentCount + lateCount + absentCount;
+  const attendanceRate = countableTotal > 0 ? Math.round(((presentCount + lateCount) / countableTotal) * 100) : (totalCount > 0 ? 100 : 0);
+  const onTimeRate = countableTotal > 0 ? Math.round((presentCount / countableTotal) * 100) : (totalCount > 0 ? 100 : 0);
 
   // Accurate Shift & Program Comparison (Attended vs Total & Rate %)
   const shiftStats = useMemo(() => {
@@ -615,7 +617,8 @@ const AttendanceReports = () => {
       const total = list.length;
       const attended = list.filter((r) => r.status === 'Present' || r.status === 'Late').length;
       const absent = list.filter((r) => r.status === 'Absent').length;
-      return { total, attended, absent, rate: total > 0 ? Math.round((attended / total) * 100) : 0 };
+      const countable = attended + absent;
+      return { total, attended, absent, rate: countable > 0 ? Math.round((attended / countable) * 100) : (total > 0 ? 100 : 0) };
     };
     const regularRecs = filteredRecords.filter((r) => (r.studentType || r.student?.studentType || 'regular').toLowerCase() !== 'distance');
     const dayRecs = regularRecs.filter((r) => !isNightShiftValue(r.shift || r.student?.shift));
@@ -654,7 +657,8 @@ const AttendanceReports = () => {
       const late = classRecords.filter((r) => r.status === 'Late').length;
       const excused = classRecords.filter((r) => r.status === 'Excused').length;
       const absent = classRecords.filter((r) => r.status === 'Absent').length;
-      const rate = total > 0 ? Math.round(((present + late) / total) * 100) : 0;
+      const countable = present + late + absent;
+      const rate = countable > 0 ? Math.round(((present + late) / countable) * 100) : (total > 0 ? 100 : 0);
       return {
         grade: g,
         label: formatGradeAmharic(g),
@@ -749,7 +753,8 @@ const AttendanceReports = () => {
           if (h.status === 'Absent') consecutiveAbsent++;
           else break;
         }
-        const rate = s.total > 0 ? Math.round((s.attended / s.total) * 100) : 0;
+        const countable = s.attended + s.absent;
+        const rate = countable > 0 ? Math.round((s.attended / countable) * 100) : (s.total > 0 ? 100 : 0);
         return { ...s, rate, consecutiveAbsent };
       })
       .sort((a, b) => a.rate - b.rate || b.absent - a.absent || a.name.localeCompare(b.name));

@@ -81,9 +81,13 @@ const StudentAttendance = () => {
     ['Absent', 'absent'].includes(a.status)
   ).length;
 
+  // Approved Excused leave should NOT penalize attendance rate
+  const countableSessions = presentCount + lateCount + absentCount;
   const attendanceRate =
-    totalSessions > 0
-      ? Math.round(((presentCount + lateCount) / totalSessions) * 100)
+    countableSessions > 0
+      ? Math.round(((presentCount + lateCount) / countableSessions) * 100)
+      : totalSessions > 0
+      ? 100
       : null;
 
   const filteredAttendance = useMemo(() => {

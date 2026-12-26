@@ -128,6 +128,30 @@ const getTimeRangeValidationError = (startTime, endTime) => {
   return null;
 };
 
+// Convert 24-hour Gregorian HH:MM into Ethiopian local clock label to prevent 12:00 vs 18:00 mistakes
+const formatEthiopianClockPreview = (hhmm) => {
+  if (!hhmm || !String(hhmm).includes(':')) return '';
+  const [h, m] = String(hhmm).split(':').map(Number);
+  if (Number.isNaN(h) || Number.isNaN(m)) return '';
+  const ethHourRaw = (h + 18) % 12;
+  const ethHour = ethHourRaw === 0 ? 12 : ethHourRaw;
+  const mm = String(m).padStart(2, '0');
+  let period = 'ቀን';
+  if (h >= 6 && h < 12) period = 'ጠዋት';
+  else if (h >= 12 && h < 18) period = 'ከሰዓት';
+  else if (h >= 18 && h < 22) period = 'ማታ';
+  else period = 'ሌሊት';
+  return `${period} ${ethHour}:${mm} (በኢትዮጵያ ሰዓት)`;
+};
+
+// Warn when a Night shift class is entered before 16:00 (commonly caused by typing Ethiopian 12:00 instead of 18:00)
+const getNightShiftTimeWarning = (shift, startTime) => {
+  if (shift !== 'night' || !startTime || !String(startTime).includes(':')) return null;
+  const [h] = String(startTime).split(':').map(Number);
+  if (Number.isNaN(h) || h >= 16) return null;
+  return `💡 ማሳሰቢያ፡ ${startTime} በፈረንጅ ሰዓት «${formatEthiopianClockPreview(startTime)}» ነው! የማታ 12:00 ለማስገባት 18:00 (11:00 ለማስገባት 17:00) ይምረጡ።`;
+};
+
 const AttendanceManagement = () => {
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('today'); // 'today' | 'schedules' | 'sessions' | 'rollcall' | 'single'
@@ -2505,6 +2529,11 @@ const AttendanceManagement = () => {
                     onChange={(e) => setScheduleForm({ ...scheduleForm, startTime: e.target.value })}
                     className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
                   />
+                  {scheduleForm.startTime && (
+                    <p className="text-[10px] text-slate-500 mt-0.5 font-medium">
+                      🕒 {formatEthiopianClockPreview(scheduleForm.startTime)}
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -2517,16 +2546,31 @@ const AttendanceManagement = () => {
                     onChange={(e) => setScheduleForm({ ...scheduleForm, endTime: e.target.value })}
                     className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
                   />
+                  {scheduleForm.endTime && (
+                    <p className="text-[10px] text-slate-500 mt-0.5 font-medium">
+                      🕒 {formatEthiopianClockPreview(scheduleForm.endTime)}
+                    </p>
+                  )}
                 </div>
               </div>
 
               {(() => {
                 const timeErr = getTimeRangeValidationError(scheduleForm.startTime, scheduleForm.endTime);
-                return timeErr ? (
-                  <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-300">
-                    {timeErr}
-                  </div>
-                ) : null;
+                const nightWarn = getNightShiftTimeWarning(scheduleForm.shift, scheduleForm.startTime);
+                return (
+                  <>
+                    {timeErr && (
+                      <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-300">
+                        {timeErr}
+                      </div>
+                    )}
+                    {!timeErr && nightWarn && (
+                      <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                        {nightWarn}
+                      </div>
+                    )}
+                  </>
+                );
               })()}
 
               {/* Row 3: Late Threshold & Location */}
@@ -2702,6 +2746,11 @@ const AttendanceManagement = () => {
                     onChange={(e) => setRescheduleStartTime(e.target.value)}
                     className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
                   />
+                  {rescheduleStartTime && (
+                    <p className="text-[10px] text-slate-500 mt-0.5 font-medium">
+                      🕒 {formatEthiopianClockPreview(rescheduleStartTime)}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
@@ -2713,15 +2762,30 @@ const AttendanceManagement = () => {
                     onChange={(e) => setRescheduleEndTime(e.target.value)}
                     className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
                   />
+                  {rescheduleEndTime && (
+                    <p className="text-[10px] text-slate-500 mt-0.5 font-medium">
+                      🕒 {formatEthiopianClockPreview(rescheduleEndTime)}
+                    </p>
+                  )}
                 </div>
               </div>
               {(() => {
                 const timeErr = getTimeRangeValidationError(rescheduleStartTime, rescheduleEndTime);
-                return timeErr ? (
-                  <p className="text-[11px] font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-xl p-2">
-                    {timeErr}
-                  </p>
-                ) : null;
+                const nightWarn = getNightShiftTimeWarning(rescheduleModalSession.shift, rescheduleStartTime);
+                return (
+                  <>
+                    {timeErr && (
+                      <p className="text-[11px] font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-xl p-2">
+                        {timeErr}
+                      </p>
+                    )}
+                    {!timeErr && nightWarn && (
+                      <p className="text-[11px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-2">
+                        {nightWarn}
+                      </p>
+                    )}
+                  </>
+                );
               })()}
 
               <div>
@@ -3069,6 +3133,11 @@ const AttendanceManagement = () => {
                     onChange={(e) => setMakeupForm({ ...makeupForm, startTime: e.target.value })}
                     className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
                   />
+                  {makeupForm.startTime && (
+                    <p className="text-[10px] text-slate-500 mt-0.5 font-medium">
+                      🕒 {formatEthiopianClockPreview(makeupForm.startTime)}
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -3081,6 +3150,11 @@ const AttendanceManagement = () => {
                     onChange={(e) => setMakeupForm({ ...makeupForm, endTime: e.target.value })}
                     className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
                   />
+                  {makeupForm.endTime && (
+                    <p className="text-[10px] text-slate-500 mt-0.5 font-medium">
+                      🕒 {formatEthiopianClockPreview(makeupForm.endTime)}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -3092,12 +3166,22 @@ const AttendanceManagement = () => {
                   sessionType: makeupForm.sessionType,
                 });
                 const timeErr = getTimeRangeValidationError(makeupForm.startTime, makeupForm.endTime);
+                const nightWarn = getNightShiftTimeWarning(makeupForm.shift, makeupForm.startTime);
                 const msg = err || timeErr;
-                return msg ? (
-                  <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-300">
-                    {msg}
-                  </div>
-                ) : null;
+                return (
+                  <>
+                    {msg && (
+                      <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-300">
+                        {msg}
+                      </div>
+                    )}
+                    {!msg && nightWarn && (
+                      <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                        {nightWarn}
+                      </div>
+                    )}
+                  </>
+                );
               })()}
 
               <div>

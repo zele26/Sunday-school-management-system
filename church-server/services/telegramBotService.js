@@ -1209,13 +1209,15 @@ const initTelegramBot = async () => {
         }
 
         const rawLogs = await Attendance.find(query)
-          .populate('sessionId', 'title grade sessionDate startTime')
+          .populate('sessionId', 'title grade sessionDate startTime status')
           .populate('course', 'name code')
           .sort({ date: -1, checkInTime: -1 })
           .lean()
           .catch(() => []);
 
-        const logs = deduplicateBotAttendance(rawLogs);
+        // Exclude any records belonging to cancelled sessions
+        const activeLogs = rawLogs.filter((l) => l.sessionId?.status !== 'cancelled');
+        const logs = deduplicateBotAttendance(activeLogs);
         const total = logs.length;
         const present = logs.filter((l) => String(l.status || '').toLowerCase() === 'present').length;
         const late = logs.filter((l) => String(l.status || '').toLowerCase() === 'late').length;
@@ -1223,7 +1225,9 @@ const initTelegramBot = async () => {
         const absent = logs.filter((l) => String(l.status || '').toLowerCase() === 'absent').length;
 
         const effectivePresent = present + late;
-        const rate = total > 0 ? Math.round((effectivePresent / total) * 100) : 100;
+        // Approved Excused leave should NOT penalize the student's attendance rate
+        const countable = present + late + absent;
+        const rate = countable > 0 ? Math.round((effectivePresent / countable) * 100) : 100;
         const progressBar = generateProgressBar(rate, 10);
         const fullName = [student.firstName, student.middleName, student.lastName].filter(Boolean).join(' ').trim();
 

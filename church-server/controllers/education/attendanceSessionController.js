@@ -8,6 +8,7 @@ const Certificate = require('../../models/education/Certificate');
 const AcademicEnrollment = require('../../models/education/AcademicEnrollment');
 const {
   getEthiopianTimeInfo,
+  getUtcDayRange,
   parseTimeToMinutes,
   formatMinutesToHHMM,
   getSessionTimeWindowStatus,
@@ -662,51 +663,55 @@ exports.scanStudentInSession = async (req, res) => {
       }
     } catch (certErr) {}
 
-    const queryConditions = [
+    // Helper to check if a candidate student fits this session's class/shift (used only to disambiguate shared phones or common names)
+    const doesStudentFitSession = (stu) => {
+      if (!stu) return false;
+      const sGrade = stu.grade || stu.batch || '';
+      const isCombSess =
+        session.isCombinedSession ||
+        session.sessionType === 'assembly' ||
+        session.sessionType === 'holiday' ||
+        session.sessionType === 'combined' ||
+        session.grade?.toLowerCase() === 'all' ||
+        session.grade === 'ጠቅላላ ጉባኤ' ||
+        (Array.isArray(session.targetGrades) && session.targetGrades.length > 0);
+      const tGrades = Array.isArray(session.targetGrades) ? session.targetGrades : [];
+      const tShifts = Array.isArray(session.targetShifts) ? session.targetShifts : [];
+      const gradeOk = isCombSess
+        ? tGrades.length === 0 || tGrades.some((g) => g.toLowerCase() === 'all' || isGradeMatch(sGrade, g))
+        : isGradeMatch(sGrade, session.grade);
+      if (!gradeOk) return false;
+      const sType = (stu.studentType || 'regular').toLowerCase();
+      if (sType === 'regular' && !isShiftAllowed(stu.shift, session.shift, tShifts)) return false;
+      return true;
+    };
+
+    // STRICT TIERED LOOKUP (prevents shared sibling phones or common names from matching the WRONG student!)
+    // Tier 1: Unique exact identifiers (QR code, Student ID, Registration #, Certificate, ObjectId)
+    const tier1Conditions = [
       { qrCode: { $in: searchTerms } },
       { studentId: { $in: searchTerms } },
       { registrationNumber: { $in: searchTerms } },
     ];
+    if (certStudentId) tier1Conditions.push({ _id: certStudentId });
+    if (mongoose.Types.ObjectId.isValid(searchId)) tier1Conditions.push({ _id: searchId }, { userId: searchId });
+    if (mongoose.Types.ObjectId.isValid(trimmedQr)) tier1Conditions.push({ _id: trimmedQr }, { userId: trimmedQr });
 
-    if (phoneCandidates.size > 0) {
+    let student = await Student.findOne({ $or: tier1Conditions });
+
+    // Tier 2: Student's OWN phone (studentPhone)
+    if (!student && phoneCandidates.size > 0) {
       const phoneArr = Array.from(phoneCandidates);
-      queryConditions.push({ studentPhone: { $in: phoneArr } });
-      queryConditions.push({ contactPhone: { $in: phoneArr } });
-      queryConditions.push({ parentPhone: { $in: phoneArr } });
-      queryConditions.push({ emergencyPhone: { $in: phoneArr } });
-    }
-
-    if (certStudentId) queryConditions.push({ _id: certStudentId });
-    if (mongoose.Types.ObjectId.isValid(searchId)) queryConditions.push({ _id: searchId }, { userId: searchId });
-    if (mongoose.Types.ObjectId.isValid(trimmedQr)) queryConditions.push({ _id: trimmedQr }, { userId: trimmedQr });
-
-    // Step 0: Search by Student name if searchId contains letters
-    if (searchId.length >= 2 && !/^\d+$/.test(searchId)) {
-      const parts = searchId.split(/\s+/).filter(Boolean);
-      if (parts.length >= 2) {
-        queryConditions.push({
-          firstName: { $regex: new RegExp(`^${escapeRegex(parts[0])}`, 'i') },
-          lastName: { $regex: new RegExp(`^${escapeRegex(parts[parts.length - 1])}`, 'i') },
-        });
-        if (parts.length >= 3) {
-          queryConditions.push({
-            firstName: { $regex: new RegExp(`^${escapeRegex(parts[0])}`, 'i') },
-            middleName: { $regex: new RegExp(`^${escapeRegex(parts[1])}`, 'i') },
-            lastName: { $regex: new RegExp(`^${escapeRegex(parts[2])}`, 'i') },
-          });
-        }
+      const ownPhoneMatches = await Student.find({ studentPhone: { $in: phoneArr } }).limit(10);
+      if (ownPhoneMatches.length === 1) {
+        student = ownPhoneMatches[0];
+      } else if (ownPhoneMatches.length > 1) {
+        const fitting = ownPhoneMatches.filter(doesStudentFitSession);
+        student = fitting.length === 1 ? fitting[0] : ownPhoneMatches[0];
       }
-      queryConditions.push(
-        { firstName: { $regex: new RegExp(`^${escapeRegex(searchId)}$`, 'i') } },
-        { lastName: { $regex: new RegExp(`^${escapeRegex(searchId)}$`, 'i') } },
-        { christianName: { $regex: new RegExp(`^${escapeRegex(searchId)}$`, 'i') } }
-      );
     }
 
-    // Step 1: Direct find on Student
-    let student = await Student.findOne({ $or: queryConditions });
-
-    // Step 2: Check User account by phone/id if not found directly
+    // Tier 3: Check User account by phone/id
     if (!student && (phoneCandidates.size > 0 || mongoose.Types.ObjectId.isValid(searchId))) {
       try {
         const userConditions = [];
@@ -715,27 +720,85 @@ exports.scanStudentInSession = async (req, res) => {
 
         const matchedUser = await User.findOne({ $or: userConditions });
         if (matchedUser) {
-          student = await Student.findOne({
-            $or: [
-              { userId: matchedUser._id },
-              { studentPhone: matchedUser.phone },
-            ].filter(Boolean),
-          });
+          student =
+            (await Student.findOne({ userId: matchedUser._id })) ||
+            (matchedUser.phone ? await Student.findOne({ studentPhone: matchedUser.phone }) : null);
         }
       } catch (userErr) {}
     }
 
-    // Step 3: Partial / regex match on studentId or phone as fallback
+    // Tier 4: Shared/family phones (contactPhone / parentPhone / emergencyPhone) or Name search
+    // -> Prefer candidate in THIS session's class/shift; if 2+ in this class match, ask taker to clarify!
+    if (!student) {
+      const tier4Conditions = [];
+      if (phoneCandidates.size > 0) {
+        const phoneArr = Array.from(phoneCandidates);
+        tier4Conditions.push(
+          { contactPhone: { $in: phoneArr } },
+          { parentPhone: { $in: phoneArr } },
+          { emergencyPhone: { $in: phoneArr } }
+        );
+      }
+      if (searchId.length >= 2 && !/^\d+$/.test(searchId)) {
+        const parts = searchId.split(/\s+/).filter(Boolean);
+        if (parts.length >= 2) {
+          tier4Conditions.push({
+            firstName: { $regex: new RegExp(`^${escapeRegex(parts[0])}`, 'i') },
+            lastName: { $regex: new RegExp(`^${escapeRegex(parts[parts.length - 1])}`, 'i') },
+          });
+          if (parts.length >= 3) {
+            tier4Conditions.push({
+              firstName: { $regex: new RegExp(`^${escapeRegex(parts[0])}`, 'i') },
+              middleName: { $regex: new RegExp(`^${escapeRegex(parts[1])}`, 'i') },
+              lastName: { $regex: new RegExp(`^${escapeRegex(parts[2])}`, 'i') },
+            });
+          }
+        }
+        tier4Conditions.push(
+          { firstName: { $regex: new RegExp(`^${escapeRegex(searchId)}$`, 'i') } },
+          { lastName: { $regex: new RegExp(`^${escapeRegex(searchId)}$`, 'i') } },
+          { christianName: { $regex: new RegExp(`^${escapeRegex(searchId)}$`, 'i') } }
+        );
+      }
+
+      if (tier4Conditions.length > 0) {
+        const candidates = await Student.find({ $or: tier4Conditions }).limit(10);
+        if (candidates.length === 1) {
+          student = candidates[0];
+        } else if (candidates.length > 1) {
+          const fitting = candidates.filter(doesStudentFitSession);
+          if (fitting.length === 1) {
+            student = fitting[0];
+          } else if (fitting.length > 1) {
+            const namesPreview = fitting
+              .slice(0, 4)
+              .map((c) => `${getStudentFullName(c)} (${c.studentId || c.studentPhone || ''})`)
+              .join('፣ ');
+            return res.status(400).json({
+              success: false,
+              status: 'ambiguous',
+              message: `⚠️ በዚህ ስም/ስልክ በዚህ ክፍል ውስጥ ${fitting.length} ተማሪዎች ተገኝተዋል (${namesPreview})። እባክዎ ሙሉ ስም፣ መታወቂያ ቁጥር ወይም QR ኮድ ይጠቀሙ።`,
+            });
+          } else {
+            student = candidates[0];
+          }
+        }
+      }
+    }
+
+    // Tier 5: Partial / regex match on studentId or studentPhone as fallback
     if (!student && digitsOnly.length >= 6) {
       try {
         const regex = new RegExp(digitsOnly + '$', 'i');
-        student = await Student.findOne({
+        const fallbackMatches = await Student.find({
           $or: [
             { studentId: regex },
             { studentPhone: regex },
-            { contactPhone: regex },
           ],
-        });
+        }).limit(5);
+        if (fallbackMatches.length > 0) {
+          student = fallbackMatches.find(doesStudentFitSession) || fallbackMatches[0];
+        }
       } catch (regErr) {}
     }
 
@@ -869,11 +932,8 @@ exports.scanStudentInSession = async (req, res) => {
       }
     }
 
-    // 5. Check for Duplicate Attendance in this session or on this session date
-    const sessionDateStart = new Date(session.sessionDate);
-    sessionDateStart.setHours(0, 0, 0, 0);
-    const sessionDateEnd = new Date(sessionDateStart);
-    sessionDateEnd.setDate(sessionDateEnd.getDate() + 1);
+    // 5. Check for Duplicate Attendance in this session or on this session date (UTC-safe — immune to Europe/Berlin TZ)
+    const { start: sessionDateStart, end: sessionDateEnd, canonicalDate } = getUtcDayRange(session.sessionDate);
 
     const existingAttendance = await Attendance.findOne({
       $or: [
@@ -1012,7 +1072,7 @@ exports.scanStudentInSession = async (req, res) => {
         shift: student.shift || '',
         teacher: req.user._id,
         teacherName: req.user.fullName || '',
-        date: req.body.date ? new Date(req.body.date) : new Date(session.sessionDate),
+        date: req.body.date ? getUtcDayRange(req.body.date).canonicalDate : canonicalDate,
         checkInTime: now,
         scannedAt: now,
         scanMethod: isManual ? 'manual_override' : 'qr_scan',
@@ -1144,11 +1204,8 @@ exports.closeSession = async (req, res) => {
     // 1. Find all expected active students in this class and shift
     const expectedStudents = await Student.find(getExpectedStudentsQuery(session));
 
-    // 2. Find all existing attendance records for this session or on this session date
-    const sessionDateStart = new Date(session.sessionDate);
-    sessionDateStart.setHours(0, 0, 0, 0);
-    const sessionDateEnd = new Date(sessionDateStart);
-    sessionDateEnd.setDate(sessionDateEnd.getDate() + 1);
+    // 2. Find all existing attendance records for this session or on this session date (UTC-safe)
+    const { start: sessionDateStart, end: sessionDateEnd, canonicalDate } = getUtcDayRange(session.sessionDate);
 
     const existingRecords = await Attendance.find({
       $or: [
@@ -1205,7 +1262,7 @@ exports.closeSession = async (req, res) => {
           shift: student.shift || '',
           teacher: req.user._id,
           teacherName: req.user.fullName || '',
-          date: sessionDateStart,
+          date: canonicalDate,
           checkInTime: now,
           scannedAt: now,
           scanMethod: 'auto_absent_on_close',
@@ -1968,7 +2025,17 @@ exports.cancelSession = async (req, res) => {
     session.cancelledAt = new Date();
     session.cancelledBy = req.user._id;
     session.cancellationReason = reason || 'Cancelled by administrator';
+    session.stats = {
+      expectedCount: session.stats?.expectedCount || 0,
+      presentCount: 0,
+      lateCount: 0,
+      absentCount: 0,
+      excusedCount: 0,
+    };
     await session.save();
+
+    // Purge any attendance/absent records already linked to this cancelled session so students are truly NOT penalized
+    await Attendance.deleteMany({ sessionId: session._id });
 
     res.json({
       success: true,

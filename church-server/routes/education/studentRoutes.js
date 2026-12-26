@@ -10,40 +10,59 @@ const ExamResult = require('../../models/education/ExamResult');
 // All routes require a valid token
 router.use(protect);
 
-// Middleware to ensure the user is linked to a Student record
+// Middleware to ensure the user is linked to a Student record (STRICT TIERED LOOKUP — never hijacks a sibling's profile!)
 const ensureStudent = async (req, res, next) => {
   try {
     const rawPhone = req.user.phone ? String(req.user.phone).trim() : '';
     const cleanPhoneDigits = rawPhone.replace(/\D/g, '').slice(-9);
+    const phoneRegex = cleanPhoneDigits && cleanPhoneDigits.length >= 8 ? new RegExp(cleanPhoneDigits + '$') : null;
 
-    const orConditions = [
-      { userId: req.user._id },
-    ];
+    // Tier 1: Direct primary link by userId (ALWAYS wins — never overridden by shared phones)
+    let student = await Student.findOne({ userId: req.user._id });
 
-    if (req.user.studentProfileId) {
-      orConditions.push({ _id: req.user.studentProfileId });
-    }
-    if (req.user.email) {
-      orConditions.push({ email: req.user.email.toLowerCase() });
-    }
-    if (rawPhone) {
-      orConditions.push({ studentPhone: rawPhone });
-      orConditions.push({ contactPhone: rawPhone });
-      orConditions.push({ emergencyPhone: rawPhone });
-      orConditions.push({ phone: rawPhone });
-    }
-    if (cleanPhoneDigits && cleanPhoneDigits.length >= 8) {
-      const phoneRegex = new RegExp(cleanPhoneDigits + '$');
-      orConditions.push({ studentPhone: phoneRegex });
-      orConditions.push({ contactPhone: phoneRegex });
-      orConditions.push({ emergencyPhone: phoneRegex });
-      orConditions.push({ phone: phoneRegex });
+    // Tier 2: Explicit studentProfileId on User
+    if (!student && req.user.studentProfileId) {
+      const candidate = await Student.findById(req.user.studentProfileId);
+      if (candidate && (!candidate.userId || String(candidate.userId) === String(req.user._id))) {
+        student = candidate;
+      }
     }
 
-    // 1. Try to find student document linked to user ID, phone, email, or studentProfileId
-    let student = await Student.findOne({ $or: orConditions });
+    // Tier 3: Student's OWN phone (studentPhone) — only if unlinked or already linked to this user
+    if (!student && (rawPhone || phoneRegex)) {
+      const ownPhoneOr = [];
+      if (rawPhone) ownPhoneOr.push({ studentPhone: rawPhone });
+      if (phoneRegex) ownPhoneOr.push({ studentPhone: phoneRegex });
+      const candidates = await Student.find({ $or: ownPhoneOr }).limit(5);
+      student =
+        candidates.find((c) => c.userId && String(c.userId) === String(req.user._id)) ||
+        candidates.find((c) => !c.userId) ||
+        null;
+    }
 
-    // 2. Check student capability
+    // Tier 4: Exact email match — only if unlinked or already linked to this user
+    if (!student && req.user.email) {
+      const candidate = await Student.findOne({ email: req.user.email.toLowerCase() });
+      if (candidate && (!candidate.userId || String(candidate.userId) === String(req.user._id))) {
+        student = candidate;
+      }
+    }
+
+    // Tier 5: Last-resort fallback on contactPhone (NEVER emergencyPhone, and NEVER steal a profile owned by another userId)
+    if (!student && (rawPhone || phoneRegex)) {
+      const fallbackOr = [];
+      if (rawPhone) fallbackOr.push({ contactPhone: rawPhone });
+      if (phoneRegex) fallbackOr.push({ contactPhone: phoneRegex });
+      const candidate = await Student.findOne({
+        $and: [
+          { $or: fallbackOr },
+          { $or: [{ userId: null }, { userId: { $exists: false } }] },
+        ],
+      });
+      if (candidate) student = candidate;
+    }
+
+    // Check student capability
     const isStudentUser =
       req.user.role === 'student' ||
       (Array.isArray(req.user.roles) && req.user.roles.some((r) => r && r.toLowerCase() === 'student')) ||
@@ -67,7 +86,8 @@ const ensureStudent = async (req, res, next) => {
         studentType: 'regular',
       });
       console.log(`✅ Created missing Student document for user ${req.user.email || req.user.phone}`);
-    } else if (!student.userId || String(student.userId) !== String(req.user._id)) {
+    } else if (!student.userId) {
+      // Only attach userId when unlinked — NEVER overwrite an existing user's link
       student.userId = req.user._id;
       await student.save();
     }
@@ -158,16 +178,20 @@ const getStudentAttendance = async (req, res) => {
   try {
     const rawAttendance = await Attendance.find({ student: req.student._id })
       .populate('course', 'name nameAmharic grade')
-      .populate('sessionId', 'title grade sessionDate startTime endTime sessionType')
+      .populate('sessionId', 'title grade sessionDate startTime endTime sessionType status')
       .sort({ date: -1, checkInTime: -1 });
 
     // Deduplicate conflicting records for the same session/date (prioritize Present/Late/Excused over Absent)
+    // and exclude any records belonging to cancelled sessions.
     const dedupeMap = new Map();
     for (const a of rawAttendance) {
+      if (a.sessionId && a.sessionId.status === 'cancelled') continue;
       const sessKey = a.sessionId?._id
         ? a.sessionId._id.toString()
         : (a.session || a.course?._id?.toString() || (a.date ? new Date(a.date).toISOString().split('T')[0] : a._id.toString()));
-      const dateKey = a.date ? new Date(a.date).toISOString().split('T')[0] : '';
+      const dateKey = a.sessionId?.sessionDate
+        ? a.sessionId.sessionDate
+        : (a.date ? new Date(a.date).toISOString().split('T')[0] : '');
       const key = `${sessKey}__${dateKey}`;
 
       if (!dedupeMap.has(key)) {
