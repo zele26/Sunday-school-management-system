@@ -75,41 +75,11 @@ const getEthiopianYear = () => {
   return ethiopianYear;
 };
 
-// ---------- Helper: generate official Student ID ----------
+const { generateOfficialStudentId } = require('../../utils/studentIdGenerator');
+
+// ---------- Helper: generate official Student ID (delegates to shared atomic generator) ----------
 const generateStudentId = async (studentType) => {
-  const prefix = studentType === 'distance' ? 'TKD' : 'TKR';
-  const year = getEthiopianYear();
-
-  const [lastStudentDoc, lastRegDoc] = await Promise.all([
-    Student.findOne({ studentId: { $regex: `^${prefix}-`, $exists: true, $ne: null } }).sort({ studentId: -1 }).limit(1),
-    Registration.findOne({ studentId: { $regex: `^${prefix}-`, $exists: true, $ne: null } }).sort({ studentId: -1 }).limit(1),
-  ]);
-
-  let maxNumber = 0;
-  [lastStudentDoc, lastRegDoc].forEach((doc) => {
-    if (doc && doc.studentId) {
-      const parts = doc.studentId.split('-');
-      if (parts.length === 3) {
-        const num = parseInt(parts[2], 10);
-        if (!isNaN(num) && num > maxNumber) {
-          maxNumber = num;
-        }
-      }
-    }
-  });
-
-  let candidateNumber = maxNumber + 1;
-  let candidate = `${prefix}-${year}-${String(candidateNumber).padStart(4, '0')}`;
-
-  while (
-    (await Student.exists({ studentId: candidate })) ||
-    (await Registration.exists({ studentId: candidate }))
-  ) {
-    candidateNumber++;
-    candidate = `${prefix}-${year}-${String(candidateNumber).padStart(4, '0')}`;
-  }
-
-  return candidate;
+  return generateOfficialStudentId(studentType);
 };
 
 // ---------- List pending (protected) ----------
