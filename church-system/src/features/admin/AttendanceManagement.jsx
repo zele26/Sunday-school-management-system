@@ -118,6 +118,8 @@ const AttendanceManagement = () => {
   const [selectedSessionForRoster, setSelectedSessionForRoster] = useState(null);
   const [sessionRoster, setSessionRoster] = useState([]);
   const [sessionRosterLoading, setSessionRosterLoading] = useState(false);
+  const [sessionRosterStatusFilter, setSessionRosterStatusFilter] = useState('all');
+  const [isBulkMarkingSession, setIsBulkMarkingSession] = useState(false);
 
   // Reschedule & Cancel & Makeup Modals
   const [rescheduleModalSession, setRescheduleModalSession] = useState(null);
@@ -726,7 +728,7 @@ const AttendanceManagement = () => {
   };
 
   // Update a student's status directly in the active session roster modal
-  const handleUpdateStudentSessionStatus = async (studentId, status, studentObj = null) => {
+  const handleUpdateStudentSessionStatus = async (studentId, status, studentObj = null, excuseReason = '') => {
     if (!selectedSessionForRoster) return;
     try {
       const res = await apiFetch('/api/admin/attendance/manual', {
@@ -737,6 +739,7 @@ const AttendanceManagement = () => {
           session: selectedSessionForRoster.title || selectedSessionForRoster.grade,
           date: selectedSessionForRoster.sessionDate,
           status,
+          excuseReason,
         }),
       });
       const data = await res.json();
@@ -754,6 +757,57 @@ const AttendanceManagement = () => {
       toast.error('የኔትወርክ ስህተት ተፈጥሯል');
     }
   };
+
+  // Bulk mark all unmarked students in the open session roster modal
+  const handleBulkMarkSessionUnmarked = async (status) => {
+    if (!selectedSessionForRoster) return;
+    const pendingCount = sessionRoster.filter((s) => s.status === 'Not Scanned Yet' || !s.status).length;
+    if (pendingCount === 0) {
+      toast.info('ሁሉም ተማሪዎች ቀድመው ተመዝግበዋል');
+      return;
+    }
+    const labelAm = status === 'Present' ? 'ተገኝቷል' : status === 'Excused' ? 'በፈቃድ' : 'አልተገኘም';
+    if (!window.confirm(`ያልተመዘገቡ ${pendingCount} ተማሪዎችን በአንድ ጊዜ «${labelAm}» ብለው መመዝገብ እርግጠኛ ነዎት?`)) {
+      return;
+    }
+    setIsBulkMarkingSession(true);
+    try {
+      const res = await apiFetch(`/api/education/attendance/sessions/${selectedSessionForRoster._id}/bulk-mark`, {
+        method: 'POST',
+        body: JSON.stringify({ status, onlyUnmarked: true }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        toast.success(data.message || `${pendingCount} ተማሪዎች ተመዝግበዋል`);
+        handleViewSessionRoster(selectedSessionForRoster);
+        fetchSessions();
+        fetchTodayAttendance();
+      } else {
+        toast.error(data.message || 'የቡድን ምዝገባው አልተሳካም');
+      }
+    } catch {
+      toast.error('የኔትወርክ ስህተት ተፈጥሯል');
+    } finally {
+      setIsBulkMarkingSession(false);
+    }
+  };
+
+  const sessionRosterCounts = useMemo(() => {
+    const c = { all: sessionRoster.length, unscanned: 0, Present: 0, Late: 0, Excused: 0, Absent: 0 };
+    sessionRoster.forEach((s) => {
+      if (!s.status || s.status === 'Not Scanned Yet') c.unscanned++;
+      else if (c[s.status] !== undefined) c[s.status]++;
+    });
+    return c;
+  }, [sessionRoster]);
+
+  const filteredModalSessionRoster = useMemo(() => {
+    return sessionRoster.filter((s) => {
+      if (sessionRosterStatusFilter === 'all') return true;
+      if (sessionRosterStatusFilter === 'unscanned') return !s.status || s.status === 'Not Scanned Yet';
+      return s.status === sessionRosterStatusFilter;
+    });
+  }, [sessionRoster, sessionRosterStatusFilter]);
 
   // Deduplicate records by student + session to strictly ensure no student has conflicting statuses (such as Present and Absent)
   const uniqueTodayRecords = useMemo(() => {
@@ -2988,13 +3042,80 @@ const AttendanceManagement = () => {
               )}
             </div>
 
+            {/* Progress Bar, Filter Tabs & Bulk Unmarked Actions */}
+            {sessionRoster.length > 0 && (
+              <div className="space-y-2.5 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70">
+                <div className="flex items-center justify-between text-[11px] font-bold">
+                  <span className="text-slate-600 dark:text-slate-300">
+                    የተመዘገቡ፦ <strong>{sessionRosterCounts.all - sessionRosterCounts.unscanned} / {sessionRosterCounts.all}</strong>
+                  </span>
+                  <span className="text-[#1e3a8a] dark:text-blue-400 font-black">
+                    {Math.round(((sessionRosterCounts.all - sessionRosterCounts.unscanned) / sessionRosterCounts.all) * 100)}%
+                  </span>
+                </div>
+                <div className="w-full h-2 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-emerald-500 to-[#1e3a8a] transition-all"
+                    style={{
+                      width: `${Math.round(((sessionRosterCounts.all - sessionRosterCounts.unscanned) / sessionRosterCounts.all) * 100)}%`,
+                    }}
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {[
+                      { id: 'all', label: `ሁሉም (${sessionRosterCounts.all})` },
+                      { id: 'unscanned', label: `ያልተመዘገቡ (${sessionRosterCounts.unscanned})` },
+                      { id: 'Present', label: `ተገኝተዋል (${sessionRosterCounts.Present})` },
+                      { id: 'Late', label: `ዘግይተዋል (${sessionRosterCounts.Late})` },
+                      { id: 'Excused', label: `ፈቃድ (${sessionRosterCounts.Excused})` },
+                      { id: 'Absent', label: `ቀሪ (${sessionRosterCounts.Absent})` },
+                    ].map((pill) => (
+                      <button
+                        key={pill.id}
+                        type="button"
+                        onClick={() => setSessionRosterStatusFilter(pill.id)}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer transition-all ${
+                          sessionRosterStatusFilter === pill.id
+                            ? 'bg-[#1e3a8a] text-white'
+                            : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        {pill.label}
+                      </button>
+                    ))}
+                  </div>
+                  {sessionRosterCounts.unscanned > 0 && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isBulkMarkingSession}
+                        onClick={() => handleBulkMarkSessionUnmarked('Present')}
+                        className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold disabled:opacity-50 cursor-pointer"
+                      >
+                        ያልተመዘገቡ → ተገኝቷል
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBulkMarkingSession}
+                        onClick={() => handleBulkMarkSessionUnmarked('Absent')}
+                        className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold disabled:opacity-50 cursor-pointer"
+                      >
+                        ያልተመዘገቡ → ቀሪ
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="flex-1 overflow-y-auto space-y-2 pr-1">
               {sessionRosterLoading ? (
                 <div className="py-12 text-center text-xs text-slate-400">እየተጫነ ነው...</div>
-              ) : sessionRoster.length === 0 ? (
-                <div className="py-12 text-center text-xs text-slate-400">ተማሪዎች አልተገኙም</div>
+              ) : filteredModalSessionRoster.length === 0 ? (
+                <div className="py-12 text-center text-xs text-slate-400">በዚህ ማጣሪያ ተማሪዎች አልተገኙም</div>
               ) : (
-                sessionRoster.map((s, idx) => (
+                filteredModalSessionRoster.map((s, idx) => (
                   <div
                     key={s.studentId}
                     className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"

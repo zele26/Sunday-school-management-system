@@ -123,6 +123,7 @@ router.get('/available-takers', sessionCtrl.getAvailableTakers);
 router.post('/sessions/:id/start', sessionCtrl.startSession);
 router.post('/sessions/:id/scan', sessionCtrl.scanStudentInSession);
 router.post('/sessions/:id/manual', sessionCtrl.scanStudentInSession);
+router.post('/sessions/:id/bulk-mark', sessionCtrl.bulkMarkSessionAttendance);
 router.post('/sessions/:id/close', sessionCtrl.closeSession);
 router.get('/sessions/:id/live-roster', sessionCtrl.getSessionLiveRoster);
 
@@ -786,7 +787,7 @@ router.post('/manual', authorize('admin', 'teacher'), async (req, res) => {
 // ---------- Attendance report ----------
 router.get('/report', authorize('admin', 'teacher'), async (req, res) => {
   try {
-    const { startDate, endDate, courseId, grade, status, teacher, studentId, studentType, shift } = req.query;
+    const { startDate, endDate, courseId, sessionId, grade, status, teacher, studentId, studentType, shift } = req.query;
     const andConditions = [];
 
     const dateRange = buildEatDateRange(startDate, endDate);
@@ -797,15 +798,17 @@ router.get('/report', authorize('admin', 'teacher'), async (req, res) => {
     if (courseId && mongoose.Types.ObjectId.isValid(courseId)) {
       andConditions.push({ course: courseId });
     }
+    if (sessionId && mongoose.Types.ObjectId.isValid(sessionId)) {
+      andConditions.push({ sessionId });
+    }
     if (grade && grade !== 'all') {
       const gradeRegex = buildGradeRegex(grade);
       if (gradeRegex) {
         andConditions.push({ $or: [{ grade: gradeRegex }, { batch: gradeRegex }] });
       }
     }
-    if (status && status !== 'all') {
-      andConditions.push({ status });
-    }
+    // Note: status filter is applied AFTER deduplication below so a stale 'Absent' duplicate
+    // never leaks through when a student has a valid 'Present'/'Late'/'Excused' record for the same session.
     if (teacher && mongoose.Types.ObjectId.isValid(teacher)) {
       andConditions.push({ teacher });
     }
@@ -894,7 +897,12 @@ router.get('/report', authorize('admin', 'teacher'), async (req, res) => {
       Attendance.deleteMany({ _id: { $in: duplicateIdsToPurge } }).catch(() => {});
     }
 
-    const attendances = Array.from(deduplicatedMap.values());
+    let attendances = Array.from(deduplicatedMap.values());
+
+    // Apply status filter AFTER deduplication so stale duplicates never skew status counts
+    if (status && status !== 'all') {
+      attendances = attendances.filter((a) => a.status === status);
+    }
 
     const total = attendances.length;
     const present = attendances.filter(a => a.status === 'Present').length;
@@ -1062,6 +1070,72 @@ router.get('/today', authorize('admin', 'teacher'), async (req, res) => {
     });
   } catch (err) {
     console.error('Today attendance error:', err);
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// ---------- Bulk update attendance statuses ----------
+router.patch('/bulk-status', authorize('admin'), async (req, res) => {
+  try {
+    const { recordIds, status, note, excuseReason } = req.body;
+
+    if (!Array.isArray(recordIds) || recordIds.length === 0) {
+      return res.status(400).json({ success: false, message: 'ቢያንስ አንድ መዝገብ ይምረጡ (At least one record ID is required)' });
+    }
+    if (!status || !['Present', 'Absent', 'Late', 'Excused'].includes(status)) {
+      return res.status(400).json({ success: false, message: 'Valid status (Present, Absent, Late, Excused) is required' });
+    }
+
+    const validIds = recordIds.filter((id) => mongoose.Types.ObjectId.isValid(id));
+    if (validIds.length === 0) {
+      return res.status(400).json({ success: false, message: 'No valid record IDs provided' });
+    }
+
+    const affectedRecords = await Attendance.find({ _id: { $in: validIds } }).select('sessionId').lean();
+    const affectedSessionIds = Array.from(
+      new Set(affectedRecords.map((r) => (r.sessionId ? r.sessionId.toString() : null)).filter(Boolean))
+    );
+
+    const updateFields = {
+      status,
+      updatedBy: req.user._id,
+      updatedAt: new Date(),
+    };
+    if (note !== undefined) updateFields.note = note;
+    if (excuseReason !== undefined) {
+      updateFields.excuseReason = excuseReason;
+      if (note === undefined) updateFields.note = excuseReason;
+    }
+
+    const result = await Attendance.updateMany({ _id: { $in: validIds } }, { $set: updateFields });
+
+    // Recalculate stats for every affected ClassSession
+    await Promise.all(
+      affectedSessionIds.map(async (sessId) => {
+        const [presentCount, lateCount, absentCount, excusedCount] = await Promise.all([
+          Attendance.countDocuments({ sessionId: sessId, status: 'Present' }),
+          Attendance.countDocuments({ sessionId: sessId, status: 'Late' }),
+          Attendance.countDocuments({ sessionId: sessId, status: 'Absent' }),
+          Attendance.countDocuments({ sessionId: sessId, status: 'Excused' }),
+        ]);
+        await ClassSession.findByIdAndUpdate(sessId, {
+          $set: {
+            'stats.presentCount': presentCount,
+            'stats.lateCount': lateCount,
+            'stats.absentCount': absentCount,
+            'stats.excusedCount': excusedCount,
+          },
+        }).catch(() => {});
+      })
+    );
+
+    res.json({
+      success: true,
+      modifiedCount: result.modifiedCount || validIds.length,
+      message: `✅ ${validIds.length} የመገኘት መዝገቦች በተሳካ ሁኔታ ተስተካክለዋል!`,
+    });
+  } catch (err) {
+    console.error('Bulk update attendance error:', err);
     res.status(500).json({ success: false, message: err.message });
   }
 });

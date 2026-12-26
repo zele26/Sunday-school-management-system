@@ -371,6 +371,94 @@ router.post('/send-student-dm', protect, authorize('admin', 'superadmin', 'teach
   }
 });
 
+// ---------- 3c. Bulk Send Attendance Reminder DMs to Multiple Students ----------
+router.post('/send-bulk-reminders', protect, authorize('admin', 'superadmin', 'teacher'), async (req, res) => {
+  try {
+    const { students = [], customMessage = '' } = req.body;
+    if (!Array.isArray(students) || students.length === 0) {
+      return res.status(400).json({ success: false, message: 'ቢያንስ አንድ ተማሪ ይምረጡ (At least one student is required)' });
+    }
+
+    let sent = 0;
+    let unlinked = 0;
+    let failed = 0;
+
+    for (const item of students.slice(0, 100)) {
+      const studentId = item.id || item._id || item.studentId;
+      let targetChatId = null;
+      let student = null;
+
+      if (studentId) {
+        const orClauses = [{ studentId: String(studentId) }];
+        if (mongoose.Types.ObjectId.isValid(studentId)) {
+          orClauses.unshift({ _id: studentId });
+        }
+        student = await Student.findOne({ $or: orClauses }).populate('userId', 'telegramChatId phone').lean();
+        if (student?.telegramChatId) {
+          targetChatId = String(student.telegramChatId);
+        } else if (student?.userId?.telegramChatId) {
+          targetChatId = String(student.userId.telegramChatId);
+        } else if (student) {
+          const stuPhone = student.studentPhone || student.contactPhone || student.phone;
+          const cleanStuDigits = String(stuPhone || '').replace(/\D/g, '').slice(-9);
+          if (cleanStuDigits.length >= 8) {
+            const linkedUser = await User.findOne({
+              phone: new RegExp(cleanStuDigits + '$'),
+              telegramChatId: { $exists: true, $nin: [null, ''] },
+            })
+              .select('telegramChatId')
+              .lean();
+            if (linkedUser?.telegramChatId) {
+              targetChatId = String(linkedUser.telegramChatId);
+            }
+          }
+        }
+      }
+
+      if (!targetChatId) {
+        unlinked++;
+        continue;
+      }
+
+      const displayName =
+        item.name ||
+        (student ? [student.firstName, student.middleName, student.lastName].filter(Boolean).join(' ') : 'ተማሪ');
+      const ratePart = typeof item.rate === 'number' ? `*${item.rate}%*` : '';
+      const absentPart = typeof item.absent === 'number' ? `(❌ ${item.absent} ቀሪ)` : '';
+
+      const dmText =
+        customMessage && customMessage.trim()
+          ? customMessage.trim().replace(/\{name\}/g, displayName)
+          : `🔔 *የተገኝነት ማሳሰቢያ (Attendance Reminder)*\n\n` +
+            `ሰላም *${displayName}*፣\n` +
+            `በተክለ ሳዊሮስ ሰንበት ትምህርት ቤት የቅርብ ጊዜ የመገኘት ምጣኔዎ ${ratePart} ${absentPart} ሆኗል።\n\n` +
+            `እባክዎ በመደበኛነት በክፍል እንዲገኙ ወይም አስቸኳይ ችግር ካለ ለክፍል መምህርዎ እንዲያሳውቁ በፍቅር እናሳስባለን። 🕊️`;
+
+      try {
+        const ok = await safeSendMessage(targetChatId, dmText, { parse_mode: 'Markdown' });
+        if (ok) sent++;
+        else failed++;
+      } catch {
+        failed++;
+      }
+
+      // Pace below Telegram broadcast limits
+      await new Promise((r) => setTimeout(r, 70));
+    }
+
+    res.json({
+      success: true,
+      sent,
+      unlinked,
+      failed,
+      message: `✅ ለ ${sent} ተማሪዎች የቴሌግራም ማሳሰቢያ ተልኳል! (${unlinked} ቴሌግራም ያላገናኙ)`,
+    });
+  } catch (err) {
+    console.error('Bulk send reminders error:', err);
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
 // ---------- 4. List Connected Telegram Groups ----------
 router.get('/groups', protect, authorize('admin', 'superadmin', 'teacher'), async (req, res) => {
   try {
