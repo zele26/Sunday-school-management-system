@@ -1174,6 +1174,19 @@ exports.closeSession = async (req, res) => {
       }
     }
 
+    // SAFEGUARD: Prevent accidentally marking an entire class Absent when 0 students checked in
+    const hasRealCheckIn = existingRecords.some(
+      (r) => r.status === 'Present' || r.status === 'Late' || r.status === 'Excused'
+    );
+    if (!hasRealCheckIn && req.body?.forceCloseEmpty !== true) {
+      return res.status(400).json({
+        success: false,
+        emptySession: true,
+        message:
+          '⚠️ በዚህ ክፍለ-ጊዜ ምንም ተማሪ (Present/Late/Excused) አልተመዘገበም! ሁሉንም ተማሪ ቀሪ ላለማድረግ ክፍሉ ካልተካሄደ «ሰርዝ (Cancel)» ይጠቀሙ።',
+      });
+    }
+
     // 3. For any expected student without a record, auto-create Absent record
     const absentRecordsToInsert = [];
     const now = new Date();

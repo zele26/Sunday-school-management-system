@@ -275,6 +275,38 @@ const autoCloseSingleSession = async (session) => {
     }
 
     const now = new Date();
+
+    // SAFEGUARD: If ZERO students had a real check-in (Present / Late / Excused),
+    // do NOT auto-mark the entire class Absent (prevents mass false absences on holidays,
+    // cancelled classes, or days when QR scanning wasn't used). Auto-cancel instead.
+    const hasRealCheckIn = existingRecords.some(
+      (r) => r.status === 'Present' || r.status === 'Late' || r.status === 'Excused'
+    );
+    if (!hasRealCheckIn) {
+      await Attendance.deleteMany({
+        sessionId: session._id,
+        status: 'Absent',
+        scanMethod: 'auto_absent_on_close',
+      }).catch(() => {});
+
+      session.status = 'cancelled';
+      session.cancelledAt = now;
+      session.cancellationReason =
+        'Auto-cancelled: 0 check-ins recorded before session ended (ምንም ተማሪ ስላልተመዘገበ በራስ-ሰር ተሰርዟል)';
+      session.stats = {
+        expectedCount: expectedStudents.length,
+        presentCount: 0,
+        lateCount: 0,
+        absentCount: 0,
+        excusedCount: 0,
+      };
+      await session.save();
+      console.log(
+        `🚫 Auto-cancelled empty session (0 check-ins, skipped false absences): ${session.title || session.grade} (${session.sessionDate} ${session.startTime}-${session.endTime})`
+      );
+      return session;
+    }
+
     const absentRecords = [];
 
     for (const student of expectedStudents) {
