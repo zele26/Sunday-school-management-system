@@ -59,6 +59,7 @@ import { formatGradeAmharic } from '../../constants/registrationOptions';
 import { getEthiopianLocalDateString } from '../../utils/ethiopianDate';
 import { toast } from '../../utils/toast';
 import { useLanguage } from '../../hooks/useLanguage';
+import { subscribePwaInstallAvailable, triggerPwaInstall } from '../../components/PwaManager';
 
 // ------------------------------------------------------------------
 // Shared AudioContext & Haptic feedback generator (0ms latency, never leaks AudioContexts)
@@ -275,6 +276,9 @@ const QRScanner = () => {
   const [pendingQueueCount, setPendingQueueCount] = useState(() => loadOfflineQueue().length);
   const [isSyncingQueue, setIsSyncingQueue] = useState(false);
   const [cachedRosterCount, setCachedRosterCount] = useState(0);
+  const [canInstallPwa, setCanInstallPwa] = useState(false);
+
+  useEffect(() => subscribePwaInstallAvailable(setCanInstallPwa), []);
 
   // =========================================================================
   // 🌟 SESSION-FIRST ARCHITECTURE: TODAY'S AUTHORIZED SESSIONS
@@ -386,27 +390,64 @@ const QRScanner = () => {
     soundEnabledRef.current = soundEnabled;
   }, [soundEnabled]);
 
-  // Load Today's Authorized Sessions
+  // Load Today's Authorized Sessions (with offline localStorage cache + background roster pre-warm!)
   const fetchTodaySessions = useCallback(async () => {
     setSessionsLoading(true);
+    const cacheKey = `qr_today_sessions_${getEthiopianLocalDateString()}`;
+
+    const applySessionList = (list) => {
+      setTodaySessions(list);
+      if (list.length > 0) {
+        const openSess = list.find((s) => s.status === 'open');
+        const scheduledSess = list.find((s) => s.status === 'scheduled');
+        const target = openSess || scheduledSess || list[0];
+        setSelectedSessionId((prev) => (prev && list.some((s) => s._id === prev) ? prev : target._id));
+        setSelectedSession((prev) => (prev && list.some((s) => s._id === prev._id) ? list.find((s) => s._id === prev._id) : target));
+      }
+    };
+
+    // 1. Immediately hydrate from today's offline cache so installed PWA opens with 0ms delay even with zero internet
+    try {
+      const cachedRaw = window.localStorage.getItem(cacheKey);
+      if (cachedRaw) {
+        const cachedList = JSON.parse(cachedRaw);
+        if (Array.isArray(cachedList) && cachedList.length > 0) {
+          applySessionList(cachedList);
+          setSessionsLoading(false);
+        }
+      }
+    } catch {}
+
+    // 2. Refresh from server & pre-warm ALL today's rosters for offline scanning
     try {
       const res = await apiFetch('/api/education/attendance/sessions/today');
       if (res.ok) {
         const data = await res.json();
         const list = data.sessions || [];
-        setTodaySessions(list);
+        try {
+          window.localStorage.setItem(cacheKey, JSON.stringify(list));
+        } catch {}
+        applySessionList(list);
 
-        // Auto-select open session or first scheduled session
-        if (list.length > 0) {
-          const openSess = list.find((s) => s.status === 'open');
-          const scheduledSess = list.find((s) => s.status === 'scheduled');
-          const target = openSess || scheduledSess || list[0];
-          setSelectedSessionId(target._id);
-          setSelectedSession(target);
-        }
+        // Background pre-cache rosters for up to 6 active sessions today so offline scanning works for every class
+        list
+          .filter((s) => s.status !== 'cancelled')
+          .slice(0, 6)
+          .forEach((s) => {
+            apiFetch(`/api/education/attendance/sessions/${s._id}/live-roster`)
+              .then((r) => (r.ok ? r.json() : null))
+              .then((d) => {
+                if (d?.roster) {
+                  try {
+                    window.localStorage.setItem(`qr_roster_cache_${s._id}`, JSON.stringify(d.roster));
+                  } catch {}
+                }
+              })
+              .catch(() => {});
+          });
       }
     } catch (err) {
-      console.warn('Failed to fetch today sessions:', err);
+      console.warn('Using cached sessions (offline or weak network):', err);
     } finally {
       setSessionsLoading(false);
     }
@@ -1985,6 +2026,17 @@ const QRScanner = () => {
                   </span>
                 )}
               </div>
+
+              {canInstallPwa && pendingQueueCount === 0 && (
+                <button
+                  type="button"
+                  onClick={() => triggerPwaInstall()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 transition-all cursor-pointer"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>{isAm ? 'አፕ ጫን (Offline)' : 'Install App'}</span>
+                </button>
+              )}
 
               {pendingQueueCount > 0 && (
                 <button
