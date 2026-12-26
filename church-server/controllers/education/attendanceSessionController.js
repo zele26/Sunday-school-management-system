@@ -205,6 +205,7 @@ const doClassTargetsOverlap = (a, b) => {
 };
 
 // Helper: Check if two HH:MM time windows overlap (startA < endB && endA > startB)
+// Also safely catches legacy inverted time ranges (e.g., 18:00-14:00) so they cannot slip past conflict checks.
 const doTimeRangesOverlap = (startA, endA, startB, endB) => {
   const sA = parseTimeToMinutes(startA);
   const eA = parseTimeToMinutes(endA);
@@ -213,7 +214,9 @@ const doTimeRangesOverlap = (startA, endA, startB, endB) => {
   if (sA === null || eA === null || sB === null || eB === null) {
     return String(startA) === String(startB) && String(endA) === String(endB);
   }
-  return sA < eB && eA > sB;
+  const effEA = eA <= sA ? sA + 120 : eA;
+  const effEB = eB <= sB ? sB + 120 : eB;
+  return sA < effEB && effEA > sB;
 };
 
 // Helper: Find conflicting active ClassSessions on the same date + overlapping time + same class/shift
