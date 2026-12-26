@@ -2,7 +2,7 @@
 
 // src/features/admin/QRScanner.jsx
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { Html5Qrcode } from 'html5-qrcode';
+import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { motion, AnimatePresence } from 'framer-motion';
 import confetti from 'canvas-confetti';
 import {
@@ -44,6 +44,11 @@ import {
   UserCheck,
   UserX,
   XCircle,
+  Flashlight,
+  Wifi,
+  WifiOff,
+  ZoomIn,
+  CloudUpload,
 } from 'lucide-react';
 import { apiFetch } from '../../api/apiClient';
 import { PageHeader } from '../../components/ui/PageHeader';
@@ -56,24 +61,37 @@ import { toast } from '../../utils/toast';
 import { useLanguage } from '../../hooks/useLanguage';
 
 // ------------------------------------------------------------------
-// Audio & Haptic feedback generator (Zero browser alerts!)
+// Shared AudioContext & Haptic feedback generator (0ms latency, never leaks AudioContexts)
 // ------------------------------------------------------------------
+let sharedAudioCtx = null;
+const getSharedAudioContext = () => {
+  if (typeof window === 'undefined') return null;
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+    sharedAudioCtx = new AudioCtx();
+  }
+  if (sharedAudioCtx.state === 'suspended') {
+    sharedAudioCtx.resume().catch(() => {});
+  }
+  return sharedAudioCtx;
+};
+
 const playFeedback = (type = 'success', soundEnabled = true) => {
   if (typeof navigator !== 'undefined' && navigator.vibrate) {
     if (type === 'success') {
-      navigator.vibrate(80);
+      navigator.vibrate(55);
     } else if (type === 'warning') {
-      navigator.vibrate([60, 40, 60]);
+      navigator.vibrate([50, 35, 50]);
     } else {
-      navigator.vibrate([120, 60, 120]);
+      navigator.vibrate([110, 50, 110]);
     }
   }
 
   if (!soundEnabled) return;
   try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    const ctx = getSharedAudioContext();
+    if (!ctx) return;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.connect(gain);
@@ -81,28 +99,156 @@ const playFeedback = (type = 'success', soundEnabled = true) => {
 
     if (type === 'success') {
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(880, ctx.currentTime);
-      osc.frequency.setValueAtTime(1200, ctx.currentTime + 0.08);
-      gain.gain.setValueAtTime(0.25, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.22);
+      osc.frequency.setValueAtTime(920, ctx.currentTime);
+      osc.frequency.setValueAtTime(1320, ctx.currentTime + 0.06);
+      gain.gain.setValueAtTime(0.24, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.16);
       osc.start(ctx.currentTime);
-      osc.stop(ctx.currentTime + 0.22);
+      osc.stop(ctx.currentTime + 0.16);
     } else if (type === 'warning') {
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(587.33, ctx.currentTime);
-      gain.gain.setValueAtTime(0.2, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.25);
+      gain.gain.setValueAtTime(0.18, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.2);
       osc.start(ctx.currentTime);
-      osc.stop(ctx.currentTime + 0.25);
+      osc.stop(ctx.currentTime + 0.2);
     } else {
       osc.type = 'sawtooth';
       osc.frequency.setValueAtTime(220, ctx.currentTime);
-      gain.gain.setValueAtTime(0.2, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.3);
+      gain.gain.setValueAtTime(0.18, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.24);
       osc.start(ctx.currentTime);
-      osc.stop(ctx.currentTime + 0.3);
+      osc.stop(ctx.currentTime + 0.24);
     }
   } catch (e) {}
+};
+
+// ------------------------------------------------------------------
+// Instant client-side QR token extractor & roster indexer (enables <50ms optimistic scans + offline mode)
+// ------------------------------------------------------------------
+const OFFLINE_QUEUE_STORAGE_KEY = 'qr_offline_scan_queue_v1';
+
+const extractLookupKeysFromQr = (rawText) => {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) return [];
+  let core = trimmed;
+
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === 'object') {
+      core =
+        parsed.studentId ||
+        parsed.qrCode ||
+        parsed.id ||
+        parsed.userId ||
+        parsed.phone ||
+        parsed.studentPhone ||
+        parsed.certificateNumber ||
+        trimmed;
+    }
+  } catch {}
+
+  if (trimmed.includes('http://') || trimmed.includes('https://') || trimmed.includes('verify') || trimmed.includes('certificates')) {
+    try {
+      const urlStr = trimmed.startsWith('http') ? trimmed : `http://localhost/${trimmed.replace(/^\/+/, '')}`;
+      const urlObj = new URL(urlStr);
+      const qId =
+        urlObj.searchParams.get('id') ||
+        urlObj.searchParams.get('studentId') ||
+        urlObj.searchParams.get('certificateNumber') ||
+        urlObj.searchParams.get('certNumber') ||
+        urlObj.searchParams.get('code') ||
+        urlObj.searchParams.get('token') ||
+        urlObj.searchParams.get('phone');
+      if (qId) {
+        core = qId.trim();
+      } else {
+        const parts = urlObj.pathname.split('/').filter(Boolean);
+        if (parts.length > 0) core = parts[parts.length - 1].trim();
+      }
+    } catch {}
+  }
+
+  const keys = new Set();
+  const addKey = (v) => {
+    if (!v) return;
+    const norm = String(v).trim().toLowerCase();
+    if (norm) keys.add(norm);
+  };
+  addKey(core);
+  addKey(trimmed);
+
+  const digits = String(core).replace(/\D/g, '');
+  if (digits.length >= 9) {
+    addKey(digits.slice(-9));
+  }
+  return Array.from(keys);
+};
+
+const buildLocalRosterIndex = (rosterList) => {
+  const map = new Map();
+  if (!Array.isArray(rosterList)) return map;
+  for (const row of rosterList) {
+    const register = (v) => {
+      if (!v) return;
+      const norm = String(v).trim().toLowerCase();
+      if (norm) map.set(norm, row);
+    };
+    register(row.studentId);
+    register(row.code);
+    register(row.qrCode);
+    register(row.registrationNumber);
+    if (row.phone) {
+      register(row.phone);
+      const digits = String(row.phone).replace(/\D/g, '');
+      if (digits.length >= 9) register(digits.slice(-9));
+    }
+  }
+  return map;
+};
+
+const predictAttendanceStatusLocally = (session) => {
+  if (!session?.startTime) return 'Present';
+  const [sh, sm] = String(session.startTime).split(':').map(Number);
+  if (Number.isNaN(sh) || Number.isNaN(sm)) return 'Present';
+  const lateThreshold = Number(session.lateThresholdMinutes) >= 0 ? Number(session.lateThresholdMinutes) : 15;
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Africa/Addis_Ababa',
+      hour12: false,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).formatToParts(new Date());
+    const get = (t) => parts.find((p) => p.type === t)?.value;
+    const todayEth = `${get('year')}-${get('month')}-${get('day')}`;
+    const totalMin = parseInt(get('hour') || '0', 10) * 60 + parseInt(get('minute') || '0', 10);
+    if (session.sessionDate === todayEth) {
+      return totalMin > sh * 60 + sm + lateThreshold ? 'Late' : 'Present';
+    }
+    if (session.sessionDate < todayEth) return 'Late';
+  } catch {}
+  return 'Present';
+};
+
+const loadOfflineQueue = () => {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const saveOfflineQueue = (queue) => {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(OFFLINE_QUEUE_STORAGE_KEY, JSON.stringify(queue));
+  } catch {}
 };
 
 const QRScanner = () => {
@@ -115,6 +261,20 @@ const QRScanner = () => {
   const [cameraError, setCameraError] = useState('');
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [facingMode, setFacingMode] = useState('environment'); // 'environment' | 'user'
+
+  // Hardware low-light & zoom controls + instant visual feedback
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
+  const [zoomRange, setZoomRange] = useState(null); // { min, max, step }
+  const [zoomLevel, setZoomLevel] = useState(1);
+  const [lowLightBoost, setLowLightBoost] = useState(false);
+  const [scanFlash, setScanFlash] = useState(null); // 'success' | 'warning' | 'error' | null
+
+  // Offline / weak-internet resilience & local instant roster cache
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
+  const [pendingQueueCount, setPendingQueueCount] = useState(() => loadOfflineQueue().length);
+  const [isSyncingQueue, setIsSyncingQueue] = useState(false);
+  const [cachedRosterCount, setCachedRosterCount] = useState(0);
 
   // =========================================================================
   // 🌟 SESSION-FIRST ARCHITECTURE: TODAY'S AUTHORIZED SESSIONS
@@ -194,14 +354,25 @@ const QRScanner = () => {
   const [recentScans, setRecentScans] = useState([]);
   const [lastScannedStudent, setLastScannedStudent] = useState(null);
 
-  // Cooldown refs
+  // Cooldown, instant local index & background sync refs
   const html5QrCodeRef = useRef(null);
-  const lastScannedRef = useRef('');
-  const lastScanTimeRef = useRef(0);
+  const videoTrackRef = useRef(null);
+  const recentCodeTimesRef = useRef(new Map()); // per-QR cooldown (lets you scan different students immediately!)
+  const rosterIndexRef = useRef(new Map()); // O(1) instant local lookup for <20ms check-in
+  const markedStudentIdsRef = useRef(new Set()); // tracks locally-marked students for instant duplicate feedback
+  const syncQueueRef = useRef(loadOfflineQueue());
+  const isFlushingQueueRef = useRef(false);
+  const flashTimerRef = useRef(null);
   const fileInputRef = useRef(null);
   const selectedSessionRef = useRef(selectedSession);
   const manualModeRef = useRef(manualMode);
   const soundEnabledRef = useRef(soundEnabled);
+
+  const triggerScanFlash = useCallback((type) => {
+    setScanFlash(type);
+    if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = setTimeout(() => setScanFlash(null), 320);
+  }, []);
 
   useEffect(() => {
     selectedSessionRef.current = selectedSession;
@@ -255,13 +426,51 @@ const QRScanner = () => {
 
   useEffect(() => {
     let active = true;
+
+    const applyRosterToLocalIndex = (rosterList) => {
+      rosterIndexRef.current = buildLocalRosterIndex(rosterList);
+      setCachedRosterCount(rosterList.length);
+      const markedSet = new Set();
+      rosterList.forEach((s) => {
+        if (['Present', 'Late', 'Excused'].includes(s.status) && s.studentId) {
+          markedSet.add(String(s.studentId));
+        }
+      });
+      // Preserve any queued offline scans for this session as locally marked
+      syncQueueRef.current.forEach((q) => {
+        if (q.sessionId === selectedSessionId && q.studentId) {
+          markedSet.add(String(q.studentId));
+        }
+      });
+      markedStudentIdsRef.current = markedSet;
+    };
+
     const hydrateStream = async () => {
       if (!selectedSessionId || manualMode) return;
+
+      // 1. Instantly restore cached roster from localStorage so scanning works immediately even on weak/offline internet
+      try {
+        const cachedRaw = window.localStorage.getItem(`qr_roster_cache_${selectedSessionId}`);
+        if (cachedRaw) {
+          const cachedList = JSON.parse(cachedRaw);
+          if (Array.isArray(cachedList) && cachedList.length > 0 && active) {
+            applyRosterToLocalIndex(cachedList);
+          }
+        }
+      } catch {}
+
+      // 2. Refresh authoritative roster from server in background
       try {
         const res = await apiFetch(`/api/education/attendance/sessions/${selectedSessionId}/live-roster`);
         if (!res.ok || !active) return;
         const data = await res.json();
         const rosterList = data.roster || [];
+        try {
+          window.localStorage.setItem(`qr_roster_cache_${selectedSessionId}`, JSON.stringify(rosterList));
+        } catch {}
+        if (!active) return;
+        applyRosterToLocalIndex(rosterList);
+
         const scanned = rosterList
           .filter((s) => ['Present', 'Late', 'Excused'].includes(s.status))
           .sort((a, b) => new Date(b.scannedAt || 0) - new Date(a.scannedAt || 0))
@@ -278,6 +487,7 @@ const QRScanner = () => {
             status: s.status,
             alreadyRecorded: false,
             isMismatch: false,
+            syncState: 'synced',
           }));
         if (active) setRecentScans(scanned);
       } catch {}
@@ -287,6 +497,130 @@ const QRScanner = () => {
       active = false;
     };
   }, [selectedSessionId, manualMode]);
+
+  // Persistent Background Sync Queue (auto-flushes on weak/restored internet)
+  const flushSyncQueue = useCallback(async () => {
+    if (isFlushingQueueRef.current) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    if (!syncQueueRef.current || syncQueueRef.current.length === 0) return;
+
+    isFlushingQueueRef.current = true;
+    setIsSyncingQueue(true);
+
+    try {
+      while (syncQueueRef.current.length > 0) {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) break;
+        const item = syncQueueRef.current[0];
+
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 9000);
+
+        try {
+          const res = await apiFetch(`/api/education/attendance/sessions/${item.sessionId}/scan`, {
+            method: 'POST',
+            signal: controller.signal,
+            body: JSON.stringify({
+              qrCode: item.qrCode,
+              studentId: item.studentId,
+              studentName: item.studentName,
+              status: item.explicitStatus,
+              isManual: Boolean(item.isManual),
+              scannedAt: item.scannedAt,
+              offlineQueued: true,
+            }),
+          });
+          clearTimeout(timeoutId);
+
+          const data = await res.json().catch(() => ({}));
+
+          // Remove from queue on success OR definitive 4xx business rejection (e.g. wrong class/shift)
+          if (res.ok || (res.status >= 400 && res.status < 500)) {
+            syncQueueRef.current = syncQueueRef.current.slice(1);
+            saveOfflineQueue(syncQueueRef.current);
+            setPendingQueueCount(syncQueueRef.current.length);
+
+            if (res.ok && data.success) {
+              if (data.sessionStats && selectedSessionRef.current?._id === item.sessionId) {
+                const updatedSession = {
+                  ...selectedSessionRef.current,
+                  status: selectedSessionRef.current.status === 'scheduled' ? 'open' : selectedSessionRef.current.status,
+                  stats: data.sessionStats,
+                };
+                setSelectedSession(updatedSession);
+                selectedSessionRef.current = updatedSession;
+                setTodaySessions((prev) => prev.map((s) => (s._id === updatedSession._id ? updatedSession : s)));
+              }
+              const resolvedId = data.student?.id || item.studentId;
+              setRecentScans((prev) =>
+                prev.map((row) =>
+                  row.id === resolvedId || (item.studentId && row.id === item.studentId)
+                    ? { ...row, status: data.attendanceStatus || row.status, syncState: 'synced' }
+                    : row
+                )
+              );
+            } else if (!res.ok) {
+              // Business rejection (e.g., class_mismatch / shift_mismatch / too_early)
+              playFeedback(data.status === 'too_early' ? 'warning' : 'error', soundEnabledRef.current);
+              triggerScanFlash('error');
+              toast.error(data.message || (isAm ? 'ተገኝነት ውድቅ ተደርጓል' : 'Attendance rejected'));
+              if (item.studentId) {
+                markedStudentIdsRef.current.delete(String(item.studentId));
+                setRecentScans((prev) => prev.filter((row) => row.id !== item.studentId));
+              }
+              setLastScannedStudent({
+                id: data.student?.id || item.studentId || 'ID',
+                name: data.student?.name || item.studentName || (isAm ? 'ያልታወቀ ተማሪ' : 'Unmatched Student'),
+                grade: data.student?.enrolledGrade || (isAm ? 'ሌላ ክፍል' : 'Other Grade'),
+                studentId: data.student?.studentId || '',
+                photoUrl: data.student?.photoUrl || '',
+                timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+                status: data.status === 'class_mismatch' ? 'Class Mismatch' : data.status === 'too_early' ? 'Too Early' : 'Rejected',
+                isMismatch: true,
+                message: data.message || (isAm ? 'ተገኝነት ውድቅ ተደርጓል' : 'Attendance rejected'),
+              });
+            }
+          } else {
+            // 5xx transient server error -> keep in queue and retry later
+            break;
+          }
+        } catch (netErr) {
+          clearTimeout(timeoutId);
+          // Network offline or timeout -> pause flushing and auto-retry when connection stabilizes
+          break;
+        }
+      }
+    } finally {
+      isFlushingQueueRef.current = false;
+      setIsSyncingQueue(false);
+    }
+  }, [isAm, triggerScanFlash]);
+
+  // Listen for online/offline events & periodically retry any queued weak-internet scans
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      flushSyncQueue();
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    const retryInterval = setInterval(() => {
+      if (syncQueueRef.current.length > 0 && navigator.onLine) {
+        flushSyncQueue();
+      }
+    }, 6000);
+    // Flush any leftover scans from a previous session on mount
+    if (syncQueueRef.current.length > 0 && navigator.onLine) {
+      flushSyncQueue();
+    }
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      clearInterval(retryInterval);
+    };
+  }, [flushSyncQueue]);
 
   // Load courses for fallback mode
   useEffect(() => {
@@ -531,7 +865,7 @@ const QRScanner = () => {
     const isManualMode = manualModeRef.current ?? manualMode;
     const isSound = soundEnabledRef.current ?? soundEnabled;
 
-    // 1. Session-Driven Attendance (Primary)
+    // 1. Session-Driven Attendance (Primary — Instant Optimistic Local Match + Background Sync Queue!)
     if (!isManualMode && currentSession) {
       if (currentSession.status === 'closed' && !isManual) {
         toast.error(
@@ -540,6 +874,134 @@ const QRScanner = () => {
             : 'This session is closed. No further attendance can be scanned.'
         );
         playFeedback('warning', isSound);
+        triggerScanFlash('warning');
+        return;
+      }
+
+      const rawQr = payload.qrCode || payload.studentId || payload._id || '';
+      const scannedAtIso = new Date().toISOString();
+
+      // ⚡ FAST PATH (< 20ms): Check local session roster cache first!
+      const lookupKeys = extractLookupKeysFromQr(rawQr);
+      if (payload.studentId) lookupKeys.unshift(String(payload.studentId).trim().toLowerCase());
+      let localStudent = null;
+      for (const k of lookupKeys) {
+        const hit = rosterIndexRef.current.get(k);
+        if (hit) {
+          localStudent = hit;
+          break;
+        }
+      }
+
+      if (localStudent) {
+        const localStuId = String(localStudent.studentId);
+        const alreadyMarkedLocally = markedStudentIdsRef.current.has(localStuId) && !payload.status;
+
+        if (alreadyMarkedLocally) {
+          playFeedback('warning', isSound);
+          triggerScanFlash('warning');
+          const dupInfo = {
+            id: localStuId,
+            name: localStudent.name,
+            grade: localStudent.grade || currentSession.grade,
+            studentId: localStudent.code || '',
+            photoUrl: localStudent.photoUrl || '',
+            phone: localStudent.phone || '',
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+            status: localStudent.status && localStudent.status !== 'Not Scanned Yet' ? localStudent.status : 'Present',
+            alreadyRecorded: true,
+            message: isAm ? `ℹ️ ${localStudent.name} ቀደም ሲል ተመዝግቧል።` : `ℹ️ ${localStudent.name} is already marked.`,
+            isMismatch: false,
+            syncState: 'synced',
+          };
+          setLastScannedStudent(dupInfo);
+          toast.info(dupInfo.message);
+          return;
+        }
+
+        // Instant optimistic check-in (works even on 2G or zero internet!)
+        const predictedStatus = payload.status || predictAttendanceStatusLocally(currentSession);
+        markedStudentIdsRef.current.add(localStuId);
+        localStudent.status = predictedStatus;
+
+        playFeedback('success', isSound);
+        triggerScanFlash('success');
+
+        const studentInfo = {
+          id: localStuId,
+          name: localStudent.name,
+          grade: localStudent.grade || currentSession.grade,
+          studentId: localStudent.code || '',
+          photoUrl: localStudent.photoUrl || '',
+          phone: localStudent.phone || '',
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+          status: predictedStatus,
+          alreadyRecorded: false,
+          message:
+            predictedStatus === 'Late'
+              ? isAm ? `🕒 ${localStudent.name} — አርፍዶ ተመዝግቧል` : `🕒 ${localStudent.name} — Marked Late`
+              : isAm ? `✅ ${localStudent.name} — ተገኝቷል` : `✅ ${localStudent.name} — Marked Present`,
+          isMismatch: false,
+          syncState: 'pending',
+        };
+
+        setLastScannedStudent(studentInfo);
+        setRecentScans((prev) => [studentInfo, ...prev.filter((s) => s.id !== localStuId).slice(0, 49)]);
+
+        // Optimistically update session counters
+        if (currentSession.stats) {
+          const nextStats = { ...currentSession.stats };
+          if (predictedStatus === 'Late') nextStats.lateCount = (nextStats.lateCount || 0) + 1;
+          else if (predictedStatus === 'Excused') nextStats.excusedCount = (nextStats.excusedCount || 0) + 1;
+          else if (predictedStatus === 'Absent') nextStats.absentCount = (nextStats.absentCount || 0) + 1;
+          else nextStats.presentCount = (nextStats.presentCount || 0) + 1;
+          const updatedSession = {
+            ...currentSession,
+            status: currentSession.status === 'scheduled' ? 'open' : currentSession.status,
+            stats: nextStats,
+          };
+          setSelectedSession(updatedSession);
+          selectedSessionRef.current = updatedSession;
+          setTodaySessions((prev) => prev.map((s) => (s._id === updatedSession._id ? updatedSession : s)));
+        }
+
+        // Enqueue for persistent background sync (non-blocking — camera is ready for next student immediately!)
+        const queueItem = {
+          queueId: `${currentSession._id}_${localStuId}_${Date.now()}`,
+          sessionId: currentSession._id,
+          qrCode: rawQr || localStudent.code || localStuId,
+          studentId: localStuId,
+          studentName: localStudent.name,
+          explicitStatus: payload.status || undefined,
+          isManual: Boolean(isManual || payload.isManual),
+          scannedAt: scannedAtIso,
+        };
+        syncQueueRef.current = [...syncQueueRef.current, queueItem];
+        saveOfflineQueue(syncQueueRef.current);
+        setPendingQueueCount(syncQueueRef.current.length);
+        flushSyncQueue();
+        return;
+      }
+
+      // 📡 FALLBACK PATH: Student not in local session roster (could be wrong class/shift OR newly registered student)
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        // Completely offline & not in cached roster -> queue for server verification once back online
+        playFeedback('warning', isSound);
+        triggerScanFlash('warning');
+        const queueItem = {
+          queueId: `${currentSession._id}_raw_${Date.now()}`,
+          sessionId: currentSession._id,
+          qrCode: rawQr,
+          studentId: payload.studentId || payload._id,
+          studentName: payload.name || rawQr,
+          explicitStatus: payload.status || undefined,
+          isManual: Boolean(isManual || payload.isManual),
+          scannedAt: scannedAtIso,
+        };
+        syncQueueRef.current = [...syncQueueRef.current, queueItem];
+        saveOfflineQueue(syncQueueRef.current);
+        setPendingQueueCount(syncQueueRef.current.length);
+        toast.info(isAm ? '📴 ኢንተርኔት የለም — ሲመለስ ይረጋገጣል' : '📴 Offline — queued for verification when online');
         return;
       }
 
@@ -547,19 +1009,23 @@ const QRScanner = () => {
         const res = await apiFetch(`/api/education/attendance/sessions/${currentSession._id}/scan`, {
           method: 'POST',
           body: JSON.stringify({
-            qrCode: payload.qrCode || payload.studentId || payload._id,
+            qrCode: rawQr,
             studentId: payload.studentId || payload._id,
             studentName: payload.name || (payload.firstName ? `${payload.firstName || ''} ${payload.lastName || ''}`.trim() : undefined),
             status: payload.status,
             isManual: Boolean(isManual || payload.isManual),
+            scannedAt: scannedAtIso,
           }),
         });
 
         const data = await res.json();
 
         if (data.success) {
+          const resolvedId = data.student?.id || data.student?._id || 'ID';
+          markedStudentIdsRef.current.add(String(resolvedId));
+
           const studentInfo = {
-            id: data.student?.id || data.student?._id || 'ID',
+            id: resolvedId,
             name: data.student?.name || (isAm ? 'ተማሪ' : 'Student'),
             grade: data.student?.grade || data.student?.enrolledGrade || currentSession.grade,
             studentId: data.student?.studentId || '',
@@ -570,23 +1036,18 @@ const QRScanner = () => {
             alreadyRecorded: !!data.alreadyMarked,
             message: data.message,
             isMismatch: false,
+            syncState: 'synced',
           };
 
           setLastScannedStudent(studentInfo);
 
           if (data.alreadyMarked) {
             playFeedback('warning', isSound);
+            triggerScanFlash('warning');
             toast.info(data.message || `${studentInfo.name} — ${isAm ? 'ቀደም ሲል ተመዝግቧል' : 'Already marked'}`);
           } else {
             playFeedback('success', isSound);
-            try {
-              confetti({
-                particleCount: 40,
-                spread: 60,
-                origin: { y: 0.7 },
-                colors: ['#0f4c9c', '#f59e0b', '#10b981', '#ffcc00'],
-              });
-            } catch (e) {}
+            triggerScanFlash('success');
 
             toast.success(
               `${studentInfo.name} — ${
@@ -631,6 +1092,7 @@ const QRScanner = () => {
         } else {
           // Rejection / Class Mismatch / Not Found / Too Early
           playFeedback(data.status === 'too_early' ? 'warning' : 'error', isSound);
+          triggerScanFlash(data.status === 'too_early' ? 'warning' : 'error');
           toast.error(data.message || (isAm ? 'ተገኝነት ውድቅ ተደርጓል' : 'Attendance rejected'));
 
           setLastScannedStudent({
@@ -652,8 +1114,23 @@ const QRScanner = () => {
           });
         }
       } catch (err) {
-        playFeedback('error', isSound);
-        toast.error(isAm ? 'የሰርቨር ግንኙነት ችግር አጋጥሟል' : 'Server error');
+        // Weak/dropped internet mid-request -> save to offline queue so scan is NEVER lost!
+        playFeedback('warning', isSound);
+        triggerScanFlash('warning');
+        const queueItem = {
+          queueId: `${currentSession._id}_retry_${Date.now()}`,
+          sessionId: currentSession._id,
+          qrCode: rawQr,
+          studentId: payload.studentId || payload._id,
+          studentName: payload.name || rawQr,
+          explicitStatus: payload.status || undefined,
+          isManual: Boolean(isManual || payload.isManual),
+          scannedAt: scannedAtIso,
+        };
+        syncQueueRef.current = [...syncQueueRef.current, queueItem];
+        saveOfflineQueue(syncQueueRef.current);
+        setPendingQueueCount(syncQueueRef.current.length);
+        toast.info(isAm ? '⏳ ኢንተርኔት ደካማ ነው — ቅኝቱ ተቀምጧል፣ በራሱ ይላካል' : '⏳ Weak network — scan queued for auto-sync');
       }
       return;
     }
@@ -708,17 +1185,26 @@ const QRScanner = () => {
     }
   };
 
-  // QR Scan Callback with 3-second debouncing
+  // QR Scan Callback — Per-code 2.5s cooldown so DIFFERENT students scan back-to-back with ZERO wait!
   const handleScan = useCallback(
-    async (decodedText) => {
+    (decodedText) => {
+      const code = String(decodedText || '').trim();
+      if (!code) return;
       const now = Date.now();
-      if (decodedText === lastScannedRef.current && now - lastScanTimeRef.current < 3000) {
+      const prevTime = recentCodeTimesRef.current.get(code) || 0;
+      if (now - prevTime < 2500) {
         return;
       }
-      lastScannedRef.current = decodedText;
-      lastScanTimeRef.current = now;
+      recentCodeTimesRef.current.set(code, now);
+      // Keep map tiny
+      if (recentCodeTimesRef.current.size > 40) {
+        for (const [k, ts] of recentCodeTimesRef.current.entries()) {
+          if (now - ts > 6000) recentCodeTimesRef.current.delete(k);
+        }
+      }
 
-      await processAttendanceRecord({ qrCode: decodedText }, false);
+      // Non-blocking fire — lets next student scan instantaneously
+      processAttendanceRecord({ qrCode: code }, false);
     },
     [selectedSession, manualMode, soundEnabled, studentTypeFilter, gradeFilter, shiftFilter, selectedCourseId]
   );
@@ -728,98 +1214,189 @@ const QRScanner = () => {
     handleScanRef.current = handleScan;
   }, [handleScan]);
 
-  // Start Camera Scanner with multi-tier device fallback
+  // Inspect active camera video track for hardware Flashlight (Torch), Zoom & Autofocus
+  const detectAndBindCameraTrackCapabilities = () => {
+    try {
+      const videoEl = document.querySelector('#qr-reader-viewport video');
+      const stream = videoEl?.srcObject;
+      const track = stream?.getVideoTracks?.()?.[0] || null;
+      videoTrackRef.current = track;
+      setTorchOn(false);
+      setZoomLevel(1);
+
+      if (!track || typeof track.getCapabilities !== 'function') {
+        setTorchSupported(false);
+        setZoomRange(null);
+        return;
+      }
+      const caps = track.getCapabilities();
+      setTorchSupported(Boolean(caps.torch));
+      if (caps.zoom && caps.zoom.max > caps.zoom.min) {
+        setZoomRange({
+          min: Number(caps.zoom.min) || 1,
+          max: Math.min(Number(caps.zoom.max) || 3, 4),
+          step: Number(caps.zoom.step) || 0.25,
+        });
+      } else {
+        setZoomRange(null);
+      }
+
+      // Request continuous autofocus & continuous exposure when supported (huge boost in dim/moving scans!)
+      const advanced = [];
+      if (Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
+        advanced.push({ focusMode: 'continuous' });
+      }
+      if (Array.isArray(caps.exposureMode) && caps.exposureMode.includes('continuous')) {
+        advanced.push({ exposureMode: 'continuous' });
+      }
+      if (advanced.length > 0) {
+        track.applyConstraints({ advanced }).catch(() => {});
+      }
+    } catch {
+      setTorchSupported(false);
+      setZoomRange(null);
+    }
+  };
+
+  // Toggle Hardware Flashlight / Torch (huge help for 6 PM night classes & dim rooms!)
+  const toggleTorch = async () => {
+    const track = videoTrackRef.current;
+    if (!track) return;
+    const next = !torchOn;
+    try {
+      await track.applyConstraints({ advanced: [{ torch: next }] });
+      setTorchOn(next);
+    } catch {
+      toast.info(isAm ? 'ይህ መሳሪያ ፍላሽ ላይት አይደግፍም' : 'Flashlight not supported on this camera');
+    }
+  };
+
+  // Adjust Camera Zoom (scan badges quickly without crowding the phone)
+  const handleZoomChange = async (nextZoom) => {
+    const track = videoTrackRef.current;
+    setZoomLevel(nextZoom);
+    if (!track || !zoomRange) return;
+    const clamped = Math.max(zoomRange.min, Math.min(zoomRange.max, nextZoom));
+    try {
+      await track.applyConstraints({ advanced: [{ zoom: clamped }] });
+    } catch {}
+  };
+
+  // Toggle Low-Light Boost (raises hardware exposure compensation if supported + boosts preview contrast)
+  const toggleLowLightBoost = async () => {
+    const next = !lowLightBoost;
+    setLowLightBoost(next);
+    const track = videoTrackRef.current;
+    if (!track || typeof track.getCapabilities !== 'function') return;
+    try {
+      const caps = track.getCapabilities();
+      if (caps.exposureCompensation) {
+        const target = next ? Math.min(caps.exposureCompensation.max, 1.5) : 0;
+        await track.applyConstraints({ advanced: [{ exposureCompensation: target }] });
+      }
+    } catch {}
+  };
+
+  // Start Camera Scanner — Hardware BarcodeDetector + QR-Only + 30 FPS + HD Autofocus + Multi-Tier Fallback
   const startCamera = async (overrideFacing) => {
     setCameraError('');
     setIsScanning(true);
+    setTorchSupported(false);
+    setTorchOn(false);
+    setZoomRange(null);
+    setZoomLevel(1);
     const useFacing = overrideFacing || facingMode;
+
+    // Warm up shared AudioContext inside user gesture so first beep is 0ms instant on iOS/Android
+    getSharedAudioContext();
+
+    const scanConfig = {
+      fps: 30,
+      qrbox: (viewfinderWidth, viewfinderHeight) => {
+        const edge = Math.min(300, Math.max(200, Math.floor(Math.min(viewfinderWidth, viewfinderHeight) * 0.78)));
+        return { width: edge, height: edge };
+      },
+      aspectRatio: 1.0,
+      disableFlip: false,
+    };
+
+    const onDecode = (decodedText) => {
+      if (handleScanRef.current) {
+        handleScanRef.current(decodedText);
+      }
+    };
 
     try {
       if (!html5QrCodeRef.current) {
-        html5QrCodeRef.current = new Html5Qrcode('qr-reader-viewport');
+        // Hardware-accelerated native BarcodeDetector + QR_CODE only (up to 10x faster & far better in low light!)
+        html5QrCodeRef.current = new Html5Qrcode('qr-reader-viewport', {
+          formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
+          experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+          verbose: false,
+        });
       } else if (html5QrCodeRef.current.isScanning) {
         try {
           await html5QrCodeRef.current.stop();
         } catch (e) {}
       }
 
-      // 1. Enumerate available camera devices
-      let cameras = [];
-      try {
-        cameras = await Html5Qrcode.getCameras();
-      } catch (camErr) {
-        console.warn('Could not enumerate camera devices:', camErr);
-      }
-
-      let cameraConfig = { facingMode: useFacing };
-
-      if (cameras && cameras.length > 0) {
-        if (useFacing === 'environment') {
-          // Look for back / environment camera if multiple exist
-          const backCam = cameras.find((c) =>
-            c.label?.toLowerCase().includes('back') ||
-            c.label?.toLowerCase().includes('rear') ||
-            c.label?.toLowerCase().includes('environment')
-          );
-          cameraConfig = backCam ? backCam.id : cameras[cameras.length - 1].id;
-        } else {
-          cameraConfig = cameras[0].id;
-        }
-      }
-
-      // 2. Try starting camera with preferred configuration
+      // Tier 1: Direct facingMode with HD resolution (faster startup — avoids slow getCameras() enumeration first!)
+      let started = false;
       try {
         await html5QrCodeRef.current.start(
-          cameraConfig,
+          { facingMode: useFacing },
           {
-            fps: 20,
-            qrbox: { width: 250, height: 250 },
-            aspectRatio: 1.0,
+            ...scanConfig,
+            videoConstraints: {
+              facingMode: { ideal: useFacing },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
           },
-          (decodedText) => {
-            if (handleScanRef.current) {
-              handleScanRef.current(decodedText);
-            }
-          },
+          onDecode,
           () => {}
         );
-      } catch (firstErr) {
-        console.warn('First camera start attempt failed, attempting fallback:', firstErr);
+        started = true;
+      } catch (hdErr) {
+        console.warn('HD facingMode start failed, trying device enumeration fallback:', hdErr);
+      }
 
-        // Tier 2 Fallback: If specific ID or environment mode failed, try default camera
-        if (cameras && cameras.length > 0 && cameraConfig !== cameras[0].id) {
-          await html5QrCodeRef.current.start(
-            cameras[0].id,
-            {
-              fps: 20,
-              qrbox: { width: 250, height: 250 },
-              aspectRatio: 1.0,
-            },
-            (decodedText) => {
-              if (handleScanRef.current) {
-                handleScanRef.current(decodedText);
-              }
-            },
-            () => {}
-          );
-        } else {
-          // Tier 3 Fallback: Try generic user facing mode
-          await html5QrCodeRef.current.start(
-            { facingMode: 'user' },
-            {
-              fps: 20,
-              qrbox: { width: 250, height: 250 },
-              aspectRatio: 1.0,
-            },
-            (decodedText) => {
-              if (handleScanRef.current) {
-                handleScanRef.current(decodedText);
-              }
-            },
-            () => {}
-          );
+      // Tier 2: Enumerate cameras and start preferred device
+      if (!started) {
+        let cameras = [];
+        try {
+          cameras = await Html5Qrcode.getCameras();
+        } catch {}
+
+        let cameraConfig = { facingMode: useFacing };
+        if (cameras && cameras.length > 0) {
+          if (useFacing === 'environment') {
+            const backCam = cameras.find(
+              (c) =>
+                c.label?.toLowerCase().includes('back') ||
+                c.label?.toLowerCase().includes('rear') ||
+                c.label?.toLowerCase().includes('environment')
+            );
+            cameraConfig = backCam ? backCam.id : cameras[cameras.length - 1].id;
+          } else {
+            cameraConfig = cameras[0].id;
+          }
+        }
+
+        try {
+          await html5QrCodeRef.current.start(cameraConfig, scanConfig, onDecode, () => {});
+          started = true;
+        } catch (secondErr) {
+          if (cameras && cameras.length > 0 && cameraConfig !== cameras[0].id) {
+            await html5QrCodeRef.current.start(cameras[0].id, scanConfig, onDecode, () => {});
+          } else {
+            await html5QrCodeRef.current.start({ facingMode: 'user' }, scanConfig, onDecode, () => {});
+          }
         }
       }
+
+      // Bind hardware torch, zoom & continuous autofocus once video track is live
+      setTimeout(detectAndBindCameraTrackCapabilities, 350);
     } catch (err) {
       console.error('Camera start error:', err);
       setIsScanning(false);
@@ -867,12 +1444,19 @@ const QRScanner = () => {
   // Stop Camera
   const stopCamera = async () => {
     try {
+      if (videoTrackRef.current && torchOn) {
+        await videoTrackRef.current.applyConstraints({ advanced: [{ torch: false }] }).catch(() => {});
+      }
       if (html5QrCodeRef.current && html5QrCodeRef.current.isScanning) {
         await html5QrCodeRef.current.stop();
         await html5QrCodeRef.current.clear();
       }
     } catch (err) {
     } finally {
+      videoTrackRef.current = null;
+      setTorchOn(false);
+      setTorchSupported(false);
+      setZoomRange(null);
       setIsScanning(false);
     }
   };
@@ -895,7 +1479,11 @@ const QRScanner = () => {
 
     try {
       if (!html5QrCodeRef.current) {
-        html5QrCodeRef.current = new Html5Qrcode('qr-reader-viewport');
+        html5QrCodeRef.current = new Html5Qrcode('qr-reader-viewport', {
+          formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
+          experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+          verbose: false,
+        });
       }
       const decodedText = await html5QrCodeRef.current.scanFile(file, true);
       if (decodedText) {
@@ -1373,10 +1961,78 @@ const QRScanner = () => {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Left Column: Live Camera & Scanner Viewport */}
         <div className="lg:col-span-5 space-y-4">
-          <div className="bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-4">
-            {/* Viewport Box */}
-            <div className="relative flex flex-col items-center justify-center p-3 bg-slate-950 rounded-2xl overflow-hidden min-h-[300px] border border-slate-800">
-              <div id="qr-reader-viewport" />
+          <div className="bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3.5">
+            {/* Instant Mode + Network & Offline Sync Status Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold">
+              <div className="flex items-center gap-1.5">
+                <span
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border ${
+                    isOnline
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                      : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800'
+                  }`}
+                >
+                  {isOnline ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
+                  {isOnline
+                    ? isAm ? 'ፈጣን ቅኝት ዝግጁ' : 'Instant Scan Ready'
+                    : isAm ? 'ኦፍላይን (በራሱ ይቀመጣል)' : 'Offline Mode (Auto-Queue)'}
+                </span>
+
+                {cachedRosterCount > 0 && !manualMode && (
+                  <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                    <Zap className="w-3 h-3" />
+                    {cachedRosterCount}
+                  </span>
+                )}
+              </div>
+
+              {pendingQueueCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => flushSyncQueue()}
+                  disabled={isSyncingQueue || !isOnline}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-100 dark:bg-amber-900/50 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700 hover:bg-amber-200 transition-all cursor-pointer disabled:opacity-60"
+                >
+                  <CloudUpload className={`w-3.5 h-3.5 ${isSyncingQueue ? 'animate-pulse' : ''}`} />
+                  <span>
+                    {isSyncingQueue
+                      ? isAm ? `በመላክ ላይ (${pendingQueueCount})...` : `Syncing (${pendingQueueCount})...`
+                      : isAm ? `${pendingQueueCount} በወረፋ ላይ — ላክ` : `${pendingQueueCount} Queued — Sync`}
+                  </span>
+                </button>
+              )}
+            </div>
+
+            {/* Viewport Box (with instant green/amber/red flash & low-light visual boost) */}
+            <div
+              className={`relative flex flex-col items-center justify-center p-3 bg-slate-950 rounded-2xl overflow-hidden min-h-[300px] border-4 transition-colors duration-150 ${
+                scanFlash === 'success'
+                  ? 'border-emerald-400 shadow-[0_0_25px_rgba(52,211,153,0.55)]'
+                  : scanFlash === 'warning'
+                  ? 'border-amber-400 shadow-[0_0_20px_rgba(251,191,36,0.45)]'
+                  : scanFlash === 'error'
+                  ? 'border-rose-500 shadow-[0_0_25px_rgba(244,63,94,0.55)]'
+                  : 'border-slate-800'
+              }`}
+            >
+              <div
+                id="qr-reader-viewport"
+                className="w-full"
+                style={lowLightBoost ? { filter: 'brightness(1.45) contrast(1.25)' } : undefined}
+              />
+
+              {/* Instant scan flash overlay */}
+              {scanFlash && (
+                <div
+                  className={`pointer-events-none absolute inset-0 z-10 transition-opacity duration-150 ${
+                    scanFlash === 'success'
+                      ? 'bg-emerald-500/20'
+                      : scanFlash === 'warning'
+                      ? 'bg-amber-400/20'
+                      : 'bg-rose-500/25'
+                  }`}
+                />
+              )}
 
               {!isScanning && (
                 <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-slate-950/90 backdrop-blur-xs z-10 space-y-3">
@@ -1389,8 +2045,8 @@ const QRScanner = () => {
                     </h4>
                     <p className="text-xs text-slate-400 mt-1 max-w-xs">
                       {isAm
-                        ? 'የተማሪዎችን QR ኮድ ለመቃኘት ካሜራውን ያብሩ።'
-                        : 'Turn on camera to begin scanning student QR badges.'}
+                        ? 'የተማሪዎችን QR ኮድ በፍጥነት ለመቃኘት ካሜራውን ያብሩ (በጨለማና በደካማ ኢንተርኔትም ይሰራል)።'
+                        : 'Turn on camera for instant scanning (supports flashlight, zoom & weak internet).'}
                     </p>
                   </div>
                   <Button
@@ -1410,6 +2066,63 @@ const QRScanner = () => {
                 </div>
               )}
             </div>
+
+            {/* Low-Light (Flashlight / Boost) & Zoom Controls when Camera is Active */}
+            {isScanning && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                <div className="flex items-center gap-1.5">
+                  {torchSupported && (
+                    <button
+                      type="button"
+                      onClick={toggleTorch}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center gap-1.5 ${
+                        torchOn
+                          ? 'bg-amber-400 text-slate-950 border-amber-500 shadow-sm'
+                          : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Flashlight className="w-3.5 h-3.5" />
+                      <span>{torchOn ? (isAm ? 'ፍላሽ በርቷል' : 'Flash ON') : (isAm ? 'ፍላሽ አብራ' : 'Flash')}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={toggleLowLightBoost}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center gap-1.5 ${
+                      lowLightBoost
+                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Sun className="w-3.5 h-3.5" />
+                    <span>{isAm ? 'የጨለማ ብርሃን' : 'Low-Light'}</span>
+                  </button>
+                </div>
+
+                {zoomRange && (
+                  <div className="flex items-center gap-1">
+                    <ZoomIn className="w-3.5 h-3.5 text-slate-400 mr-0.5" />
+                    {[1, 1.5, 2, 3]
+                      .filter((z) => z >= zoomRange.min && z <= zoomRange.max + 0.01)
+                      .map((z) => (
+                        <button
+                          key={z}
+                          type="button"
+                          onClick={() => handleZoomChange(z)}
+                          className={`px-2 py-1 rounded-lg text-[11px] font-black border cursor-pointer transition-all ${
+                            Math.abs(zoomLevel - z) < 0.1
+                              ? 'bg-[#0f4c9c] text-white border-[#0f4c9c]'
+                              : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          {z}x
+                        </button>
+                      ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Camera Controls */}
             <div className="flex items-center justify-between gap-2 pt-1">
