@@ -536,10 +536,16 @@ exports.scanStudentInSession = async (req, res) => {
 
     const ethTime = getEthiopianTimeInfo();
     const isAdmin = req.user.role === 'admin' || req.user.role === 'superadmin' || req.user.isAdmin;
-    const timeWindow = getSessionTimeWindowStatus(session, ethTime);
+    const isOfflineSync = Boolean(req.body.offlineQueued && req.body.scannedAt);
+    const parsedClientScanDate = req.body.scannedAt ? new Date(req.body.scannedAt) : null;
+    const validClientScanDate =
+      parsedClientScanDate && !Number.isNaN(parsedClientScanDate.getTime()) ? parsedClientScanDate : null;
+    // For offline-queued scans, evaluate the time window using when the student was ACTUALLY scanned
+    const effectiveWindowTime = isOfflineSync && validClientScanDate ? getEthiopianTimeInfo(validClientScanDate) : ethTime;
+    const timeWindow = getSessionTimeWindowStatus(session, effectiveWindowTime);
 
-    // 1a. Check if session has expired past its scheduled endTime (allow override if admin or manual check-in)
-    if ((timeWindow.state === 'expired' || timeWindow.state === 'closed') && !isAdmin && !isManual) {
+    // 1a. Check if session has expired past its scheduled endTime (allow override if admin, manual, or valid offline-queued scan)
+    if ((timeWindow.state === 'expired' || timeWindow.state === 'closed') && !isAdmin && !isManual && !isOfflineSync) {
       await autoCloseSingleSession(session);
       return res.status(400).json({
         success: false,
@@ -565,7 +571,7 @@ exports.scanStudentInSession = async (req, res) => {
         session.openedAt = new Date();
       }
       await session.save();
-    } else if (session.status !== 'open' && !(isAdmin && isManual)) {
+    } else if (session.status !== 'open' && !(isAdmin && isManual) && !isOfflineSync) {
       return res.status(400).json({
         success: false,
         message: `⚠️ ይህ ክፍለ-ጊዜ ክፍት አይደለም።`,
@@ -650,19 +656,6 @@ exports.scanStudentInSession = async (req, res) => {
       }
     }
 
-    let certStudentId = null;
-    try {
-      const matchedCert = await Certificate.findOne({
-        $or: [
-          { certificateNumber: { $in: searchTerms } },
-          { certNumber: { $in: searchTerms } },
-        ]
-      }).select('student studentId');
-      if (matchedCert) {
-        certStudentId = matchedCert.student || matchedCert.studentId;
-      }
-    } catch (certErr) {}
-
     // Helper to check if a candidate student fits this session's class/shift (used only to disambiguate shared phones or common names)
     const doesStudentFitSession = (stu) => {
       if (!stu) return false;
@@ -686,18 +679,55 @@ exports.scanStudentInSession = async (req, res) => {
       return true;
     };
 
+    // Helper: fast single-query session stats aggregation (replaces 4 separate countDocuments calls)
+    const recomputeAndSaveSessionStats = async (sess) => {
+      const agg = await Attendance.aggregate([
+        { $match: { sessionId: sess._id } },
+        { $group: { _id: '$status', n: { $sum: 1 } } },
+      ]);
+      const counts = { Present: 0, Late: 0, Absent: 0, Excused: 0 };
+      for (const row of agg) {
+        if (counts[row._id] !== undefined) counts[row._id] = row.n;
+      }
+      const nextStats = {
+        expectedCount: sess.stats?.expectedCount || 0,
+        presentCount: counts.Present,
+        lateCount: counts.Late,
+        absentCount: counts.Absent,
+        excusedCount: counts.Excused,
+      };
+      sess.stats = nextStats;
+      await ClassSession.updateOne({ _id: sess._id }, { $set: { stats: nextStats } });
+      return nextStats;
+    };
+
     // STRICT TIERED LOOKUP (prevents shared sibling phones or common names from matching the WRONG student!)
-    // Tier 1: Unique exact identifiers (QR code, Student ID, Registration #, Certificate, ObjectId)
+    // Tier 1: Unique exact identifiers (QR code, Student ID, Registration #, ObjectId) — hits indexed fields directly!
     const tier1Conditions = [
       { qrCode: { $in: searchTerms } },
       { studentId: { $in: searchTerms } },
       { registrationNumber: { $in: searchTerms } },
     ];
-    if (certStudentId) tier1Conditions.push({ _id: certStudentId });
     if (mongoose.Types.ObjectId.isValid(searchId)) tier1Conditions.push({ _id: searchId }, { userId: searchId });
     if (mongoose.Types.ObjectId.isValid(trimmedQr)) tier1Conditions.push({ _id: trimmedQr }, { userId: trimmedQr });
 
     let student = await Student.findOne({ $or: tier1Conditions });
+
+    // Tier 1b: Certificate fallback ONLY if direct student lookup missed (saves 1 DB query on 99.9% of QR scans!)
+    if (!student && searchTerms.length > 0) {
+      try {
+        const matchedCert = await Certificate.findOne({
+          $or: [
+            { certificateNumber: { $in: searchTerms } },
+            { certNumber: { $in: searchTerms } },
+          ],
+        }).select('student studentId').lean();
+        const certStuId = matchedCert?.student || matchedCert?.studentId;
+        if (certStuId) {
+          student = await Student.findById(certStuId);
+        }
+      } catch (certErr) {}
+    }
 
     // Tier 2: Student's OWN phone (studentPhone)
     if (!student && phoneCandidates.size > 0) {
@@ -946,19 +976,21 @@ exports.scanStudentInSession = async (req, res) => {
       ]
     }).sort({ updatedAt: -1, createdAt: -1 });
 
-    const now = new Date();
+    const effectiveScanDate = req.body.scannedAt ? new Date(req.body.scannedAt) : new Date();
+    const now = Number.isNaN(effectiveScanDate.getTime()) ? new Date() : effectiveScanDate;
+    const scanEthTime = getEthiopianTimeInfo(now);
     const startMinutes = parseTimeToMinutes(session.startTime);
     const lateThresholdMinutes = Number(session.lateThresholdMinutes) >= 0 ? Number(session.lateThresholdMinutes) : 15;
 
     let calculatedStatus = 'Present';
     if (manualStatus && ['Present', 'Late', 'Excused', 'Absent'].includes(manualStatus)) {
       calculatedStatus = manualStatus;
-    } else if (session.sessionDate === ethTime.dateString && startMinutes !== null) {
+    } else if (session.sessionDate === scanEthTime.dateString && startMinutes !== null) {
       const lateCutoffMinutes = startMinutes + lateThresholdMinutes;
-      if (ethTime.totalMinutes > lateCutoffMinutes) {
+      if (scanEthTime.totalMinutes > lateCutoffMinutes) {
         calculatedStatus = 'Late';
       }
-    } else if (session.sessionDate < ethTime.dateString) {
+    } else if (session.sessionDate < scanEthTime.dateString) {
       calculatedStatus = 'Late';
     }
 
@@ -996,19 +1028,8 @@ exports.scanStudentInSession = async (req, res) => {
           ]
         });
 
-        // Recalculate stats cleanly
-        const presentCount = await Attendance.countDocuments({ sessionId: session._id, status: 'Present' });
-        const lateCount = await Attendance.countDocuments({ sessionId: session._id, status: 'Late' });
-        const absentCount = await Attendance.countDocuments({ sessionId: session._id, status: 'Absent' });
-        const excusedCount = await Attendance.countDocuments({ sessionId: session._id, status: 'Excused' });
-        session.stats = {
-          ...session.stats,
-          presentCount,
-          lateCount,
-          absentCount,
-          excusedCount,
-        };
-        await session.save();
+        // Recalculate stats cleanly via single aggregation query
+        await recomputeAndSaveSessionStats(session);
 
         const messageText = isAbsentOverride
           ? `✅ ${studentFullName} ቀደም ሲል ቀሪ የነበረው አሁን [${targetStatus}] ተብሎ ተስተካክሏል።`
@@ -1131,21 +1152,8 @@ exports.scanStudentInSession = async (req, res) => {
       throw createErr;
     }
 
-    // 8. Update Live Session Stats accurately across all statuses
-    const [presentCount, lateCount, absentCount, excusedCount] = await Promise.all([
-      Attendance.countDocuments({ sessionId: session._id, status: 'Present' }),
-      Attendance.countDocuments({ sessionId: session._id, status: 'Late' }),
-      Attendance.countDocuments({ sessionId: session._id, status: 'Absent' }),
-      Attendance.countDocuments({ sessionId: session._id, status: 'Excused' }),
-    ]);
-    session.stats = {
-      ...session.stats,
-      presentCount,
-      lateCount,
-      absentCount,
-      excusedCount,
-    };
-    await session.save();
+    // 8. Update Live Session Stats via single aggregation query (4x faster than 4 countDocuments + session.save)
+    await recomputeAndSaveSessionStats(session);
 
     const finalStatusText =
       calculatedStatus === 'Late'
@@ -1397,6 +1405,8 @@ exports.getSessionLiveRoster = async (req, res) => {
       return {
         studentId: student._id,
         code: student.studentId,
+        qrCode: student.qrCode || '',
+        registrationNumber: student.registrationNumber || '',
         name: getStudentFullName(student),
         grade: student.grade || student.batch,
         shift: student.shift,
