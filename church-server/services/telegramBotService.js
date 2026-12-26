@@ -1254,7 +1254,8 @@ const initTelegramBot = async () => {
 
         const showCount = mode === 'recent15' ? 15 : 6;
         if (logs.length > 0) {
-          msg += `📋 *የቅርብ ጊዜ ክትትሎች (${Math.min(showCount, logs.length)}/${logs.length})፦*\n`;
+          const shown = Math.min(showCount, logs.length);
+          msg += `📋 *የቅርብ ጊዜ ${shown} መዝገቦች (ከጠቅላላ ${logs.length})፦*\n`;
           logs.slice(0, showCount).forEach((l) => {
             const statusIcon = getStatusBadgeAmharic(l.status);
             const title = l.sessionId?.title || l.session || l.course?.name || l.courseName || 'መደበኛ ትምህርት';
