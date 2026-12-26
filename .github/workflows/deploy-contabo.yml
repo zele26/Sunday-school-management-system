@@ -1,0 +1,133 @@
+name: Deploy to Contabo VPS
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      force_full_rebuild:
+        description: 'Force rebuild frontend and restart both backend & frontend'
+        type: boolean
+        default: true
+
+concurrency:
+  group: deploy-contabo-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Pull, Build & Restart on Contabo
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configure SSH key
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/contabo_deploy_key
+          chmod 600 ~/.ssh/contabo_deploy_key
+          PORT="${VPS_PORT:-22}"
+          ssh-keyscan -p "$PORT" -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Deploy latest main to Contabo VPS
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          FORCE_FULL: ${{ github.event_name == 'workflow_dispatch' && inputs.force_full_rebuild || 'false' }}
+        run: |
+          PORT="${VPS_PORT:-22}"
+          USER="${VPS_USER:-root}"
+          ssh -i ~/.ssh/contabo_deploy_key -p "$PORT" -o StrictHostKeyChecking=accept-new "$USER@$VPS_HOST" "FORCE_FULL=$FORCE_FULL bash -s" << 'EOF'
+            set -euo pipefail
+
+            # Ensure node, npm, and pm2 are on PATH for non-interactive SSH shells
+            export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$HOME/.local/bin:$PATH"
+            if [ -s "$HOME/.nvm/nvm.sh" ]; then
+              # shellcheck disable=SC1090
+              source "$HOME/.nvm/nvm.sh"
+            fi
+
+            APP_DIR="/var/www/sunday-school/Sunday-school-management-system"
+            cd "$APP_DIR"
+
+            BEFORE_SHA=$(git rev-parse HEAD)
+            echo "📌 Current commit on VPS: $BEFORE_SHA"
+
+            git fetch origin main
+            git checkout main
+            git pull --ff-only origin main
+
+            AFTER_SHA=$(git rev-parse HEAD)
+            echo "🚀 Updated commit on VPS: $AFTER_SHA"
+
+            if [ "$BEFORE_SHA" = "$AFTER_SHA" ] && [ "$FORCE_FULL" != "true" ]; then
+              echo "✅ Already up to date. Nothing to rebuild."
+              exit 0
+            fi
+
+            CHANGED_FILES=$(git diff --name-only "$BEFORE_SHA" "$AFTER_SHA" || true)
+            echo "📝 Changed files:"
+            echo "$CHANGED_FILES"
+
+            BACKEND_CHANGED="false"
+            BACKEND_DEPS_CHANGED="false"
+            FRONTEND_CHANGED="false"
+            FRONTEND_DEPS_CHANGED="false"
+
+            if [ "$FORCE_FULL" = "true" ]; then
+              BACKEND_CHANGED="true"
+              FRONTEND_CHANGED="true"
+            else
+              if echo "$CHANGED_FILES" | grep -q '^church-server/'; then
+                BACKEND_CHANGED="true"
+              fi
+              if echo "$CHANGED_FILES" | grep -q '^church-server/package.*\.json$'; then
+                BACKEND_DEPS_CHANGED="true"
+              fi
+              if echo "$CHANGED_FILES" | grep -q '^church-system/'; then
+                FRONTEND_CHANGED="true"
+              fi
+              if echo "$CHANGED_FILES" | grep -q '^church-system/package.*\.json$'; then
+                FRONTEND_DEPS_CHANGED="true"
+              fi
+            fi
+
+            if [ "$BACKEND_DEPS_CHANGED" = "true" ]; then
+              echo "📦 Installing backend dependencies..."
+              cd "$APP_DIR/church-server"
+              npm ci --omit=dev || npm install --omit=dev
+            fi
+
+            if [ "$BACKEND_CHANGED" = "true" ]; then
+              echo "🔄 Restarting church-backend..."
+              pm2 restart church-backend --update-env
+            fi
+
+            if [ "$FRONTEND_DEPS_CHANGED" = "true" ]; then
+              echo "📦 Installing frontend dependencies..."
+              cd "$APP_DIR/church-system"
+              npm ci || npm install
+            fi
+
+            if [ "$FRONTEND_CHANGED" = "true" ]; then
+              echo "🏗️ Building Next.js frontend..."
+              cd "$APP_DIR/church-system"
+              npm run build
+              echo "🔄 Restarting church-frontend..."
+              pm2 restart church-frontend --update-env
+            fi
+
+            echo "📊 PM2 Status:"
+            pm2 status
+
+            # Quick local health verification
+            sleep 2
+            curl -fsS http://127.0.0.1:8080/ > /dev/null && echo "✅ Frontend (port 8080) responded OK"
+            echo "🎉 Deployment finished cleanly!"
+          EOF
