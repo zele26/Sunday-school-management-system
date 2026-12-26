@@ -116,6 +116,18 @@ const getShiftDateValidationError = ({ dateStr, studentType, shift, sessionType 
   return null;
 };
 
+// Validate HH:MM time range (endTime must be strictly after startTime)
+const getTimeRangeValidationError = (startTime, endTime) => {
+  if (!startTime || !endTime) return null;
+  const [sh, sm] = String(startTime).split(':').map(Number);
+  const [eh, em] = String(endTime).split(':').map(Number);
+  if ([sh, sm, eh, em].some((n) => Number.isNaN(n))) return null;
+  if (sh * 60 + sm >= eh * 60 + em) {
+    return `⚠️ የመጀመሪያ ሰዓት (${startTime}) ከማብቂያ ሰዓት (${endTime}) በፊት መሆን አለበት!`;
+  }
+  return null;
+};
+
 const AttendanceManagement = () => {
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('today'); // 'today' | 'schedules' | 'sessions' | 'rollcall' | 'single'
@@ -448,6 +460,11 @@ const AttendanceManagement = () => {
 
   const handleSaveSchedule = async (e) => {
     e.preventDefault();
+    const timeErr = getTimeRangeValidationError(scheduleForm.startTime, scheduleForm.endTime);
+    if (timeErr) {
+      toast.error(timeErr);
+      return;
+    }
     try {
       await submitSchedulePayload(false);
     } catch (err) {
@@ -511,6 +528,11 @@ const AttendanceManagement = () => {
     });
     if (dateErr) {
       toast.error(dateErr);
+      return;
+    }
+    const timeErr = getTimeRangeValidationError(rescheduleStartTime, rescheduleEndTime);
+    if (timeErr) {
+      toast.error(timeErr);
       return;
     }
     try {
@@ -620,6 +642,11 @@ const AttendanceManagement = () => {
     });
     if (dateErr) {
       toast.error(dateErr);
+      return;
+    }
+    const timeErr = getTimeRangeValidationError(makeupForm.startTime, makeupForm.endTime);
+    if (timeErr) {
+      toast.error(timeErr);
       return;
     }
     try {
@@ -2493,6 +2520,15 @@ const AttendanceManagement = () => {
                 </div>
               </div>
 
+              {(() => {
+                const timeErr = getTimeRangeValidationError(scheduleForm.startTime, scheduleForm.endTime);
+                return timeErr ? (
+                  <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-300">
+                    {timeErr}
+                  </div>
+                ) : null;
+              })()}
+
               {/* Row 3: Late Threshold & Location */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
@@ -2679,6 +2715,14 @@ const AttendanceManagement = () => {
                   />
                 </div>
               </div>
+              {(() => {
+                const timeErr = getTimeRangeValidationError(rescheduleStartTime, rescheduleEndTime);
+                return timeErr ? (
+                  <p className="text-[11px] font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-xl p-2">
+                    {timeErr}
+                  </p>
+                ) : null;
+              })()}
 
               <div>
                 <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
@@ -3047,9 +3091,11 @@ const AttendanceManagement = () => {
                   shift: makeupForm.shift,
                   sessionType: makeupForm.sessionType,
                 });
-                return err ? (
+                const timeErr = getTimeRangeValidationError(makeupForm.startTime, makeupForm.endTime);
+                const msg = err || timeErr;
+                return msg ? (
                   <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-300">
-                    {err}
+                    {msg}
                   </div>
                 ) : null;
               })()}
