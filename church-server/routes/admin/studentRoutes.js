@@ -133,7 +133,7 @@ router.get('/', protect, authorize('admin'), async (req, res) => {
 
     // Search by name (Student fields) or email (User fields)
     if (search && search.trim()) {
-      const s = search.trim();
+      const s = search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       // Find users matching name/email
       const userQuery = {
         $or: [

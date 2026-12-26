@@ -33,6 +33,11 @@ import {
   X,
   Send,
   BarChart3,
+  Grid3X3,
+  UserCheck,
+  CheckSquare,
+  Layers,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { apiFetch } from '../../api/apiClient';
 import {
@@ -45,7 +50,9 @@ import {
 } from '../../components/ui';
 import {
   useAttendanceReport,
+  useAttendanceSessions,
   useUpdateAttendance,
+  useBulkUpdateAttendance,
   useDeleteAttendance,
 } from '../../hooks/queries/useAttendance';
 import { useCourses } from '../../hooks/queries/useCourses';
@@ -193,13 +200,90 @@ const downloadCSV = (rows, filename = 'attendance-report.csv') => {
   URL.revokeObjectURL(url);
 };
 
+const EXCUSE_PRESETS = ['ህመም', 'ጉዞ', 'የቤተሰብ ጉዳይ', 'ፈተና', 'የሥራ ጫና'];
+
+const downloadStudentSummaryCSV = (rows, filename = 'student-attendance-summary.csv') => {
+  if (!rows.length) return;
+  const headers = [
+    'የተማሪ መለያ',
+    'ተማሪ',
+    'ክፍል',
+    'ጠቅላላ ክፍለ-ጊዜ',
+    'በሰዓቱ (Present)',
+    'ዘግይቷል (Late)',
+    'በፈቃድ (Excused)',
+    'አልተገኘም (Absent)',
+    'ተከታታይ ቀሪ',
+    'የመገኘት ምጣኔ (%)',
+    'ደረጃ',
+  ];
+  const csvRows = [headers.join(',')];
+  rows.forEach((s) => {
+    const risk = s.rate >= 85 ? 'ጥሩ' : s.rate >= 75 ? 'መካከለኛ' : 'አሳሳቢ (<75%)';
+    csvRows.push(
+      [
+        `"${s.studentCustomId || '—'}"`,
+        `"${s.name}"`,
+        `"${formatGradeAmharic(s.grade)}"`,
+        s.total,
+        s.present,
+        s.late,
+        s.excused,
+        s.absent,
+        s.consecutiveAbsent,
+        `${s.rate}%`,
+        `"${risk}"`,
+      ].join(',')
+    );
+  });
+  const blob = new Blob(['\uFEFF' + csvRows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+};
+
+const downloadMatrixCSV = (dates, rows, filename = 'attendance-matrix-sheet.csv') => {
+  if (!rows.length || !dates.length) return;
+  const statusCode = { Present: 'P', Late: 'L', Excused: 'E', Absent: 'A' };
+  const headers = [
+    'የተማሪ መለያ',
+    'ተማሪ',
+    'ክፍል',
+    ...dates.map((d) => `"${formatEthiopianDate(d)} (${d})"`),
+    'የመገኘት ምጣኔ (%)',
+  ];
+  const csvRows = [headers.join(',')];
+  rows.forEach((r) => {
+    csvRows.push(
+      [
+        `"${r.studentCustomId || '—'}"`,
+        `"${r.name}"`,
+        `"${formatGradeAmharic(r.grade)}"`,
+        ...dates.map((d) => `"${statusCode[r.byDate[d]] || '-'}"`),
+        `${r.rate}%`,
+      ].join(',')
+    );
+  });
+  const blob = new Blob(['\uFEFF' + csvRows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+};
+
 const AttendanceReports = () => {
   const navigate = useNavigate();
-  const [activeViewTab, setActiveViewTab] = useState('table'); // 'table' | 'classes' | 'insights'
+  const [activeViewTab, setActiveViewTab] = useState('table'); // 'table' | 'students' | 'matrix' | 'classes' | 'insights'
   const [filters, setFilters] = useState({
     startDate: '',
     endDate: '',
     courseId: '',
+    sessionId: '',
     grade: '',
     status: '',
     teacher: '',
@@ -210,16 +294,35 @@ const AttendanceReports = () => {
 
   const { data: courses = [] } = useCourses();
   const { data: teachers = [] } = useTeachers();
+  const { data: sessionsList = [] } = useAttendanceSessions({
+    startDate: filters.startDate,
+    endDate: filters.endDate,
+    grade: filters.grade,
+  });
   const { data: records = [], isLoading, isFetching, isError, error, refetch } = useAttendanceReport(filters);
   const updateAttendanceMutation = useUpdateAttendance();
+  const bulkUpdateMutation = useBulkUpdateAttendance();
   const deleteAttendanceMutation = useDeleteAttendance();
 
-  // Inline Edit Modal State
+  // Inline Edit & Bulk Edit Modal State
   const [editingRecord, setEditingRecord] = useState(null);
   const [editStatus, setEditStatus] = useState('Present');
   const [editNote, setEditNote] = useState('');
+  const [selectedRecordIds, setSelectedRecordIds] = useState([]);
+  const [showBulkEditModal, setShowBulkEditModal] = useState(false);
+  const [bulkStatus, setBulkStatus] = useState('Present');
+  const [bulkNote, setBulkNote] = useState('');
+
+  // Telegram Summary Modal & Bulk Reminder State
+  const [showTelegramModal, setShowTelegramModal] = useState(false);
+  const [tgSendToSelf, setTgSendToSelf] = useState(true);
+  const [tgSendToGroups, setTgSendToGroups] = useState(false);
   const [sendingTelegram, setSendingTelegram] = useState(false);
   const [sendingDmId, setSendingDmId] = useState(null);
+  const [sendingBulkReminders, setSendingBulkReminders] = useState(false);
+
+  // Per-student summary filter
+  const [studentSummaryFilter, setStudentSummaryFilter] = useState('all'); // 'all' | 'at_risk' | 'perfect'
 
   const handleSendAtRiskDm = async (studentItem, e) => {
     e?.stopPropagation?.();
@@ -250,8 +353,48 @@ const AttendanceReports = () => {
     }
   };
 
+  const handleSendBulkAtRiskReminders = async (targetList = atRiskStudentsInFilter) => {
+    if (!targetList || targetList.length === 0) return;
+    if (
+      !window.confirm(
+        `ለ ${targetList.length} ዝቅተኛ ተገኝነት ላላቸው ተማሪዎች (<75%) የቴሌግራም ማሳሰቢያ መላክ እርግጠኛ ነዎት?`
+      )
+    ) {
+      return;
+    }
+    setSendingBulkReminders(true);
+    try {
+      const res = await apiFetch('/api/telegram/send-bulk-reminders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          students: targetList.map((s) => ({
+            id: s.id,
+            name: s.name,
+            rate: s.rate,
+            absent: s.absent,
+          })),
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success) {
+        toast.success(json.message || `ለ ${json.sent || 0} ተማሪዎች ማሳሰቢያ ተልኳል!`);
+      } else {
+        toast.error(json.message || 'የቡድን ማሳሰቢያ መላክ አልተቻለም');
+      }
+    } catch {
+      toast.error('የቴሌግራም ግንኙነት ስህተት ተፈጥሯል');
+    } finally {
+      setSendingBulkReminders(false);
+    }
+  };
+
   const handleSendSummaryToTelegram = async () => {
     if (totalCount === 0) return;
+    if (!tgSendToSelf && !tgSendToGroups) {
+      toast.warning('ቢያንስ አንድ መድረሻ (የግል ቴሌግራም ወይም የክፍል ግሩፕ) ይምረጡ');
+      return;
+    }
     setSendingTelegram(true);
     try {
       const dateSpan = filters.startDate || filters.endDate
@@ -279,13 +422,14 @@ const AttendanceReports = () => {
           messageText: msg,
           targetGrade: filters.grade || null,
           targetShift: filters.shift || null,
-          sendToSelf: true,
-          sendToGroups: false,
+          sendToSelf: tgSendToSelf,
+          sendToGroups: tgSendToGroups,
         }),
       });
       const json = await res.json();
       if (res.ok && json.success) {
         toast.success(json.message || 'ማጠቃለያው ወደ ቴሌግራም ተልኳል!');
+        setShowTelegramModal(false);
       } else {
         toast.error(json.message || 'ወደ ቴሌግራም መላክ አልተቻለም');
       }
@@ -293,6 +437,24 @@ const AttendanceReports = () => {
       toast.error('የቴሌግራም ግንኙነት ስህተት ተፈጥሯል');
     } finally {
       setSendingTelegram(false);
+    }
+  };
+
+  const handleBulkSaveEdit = async () => {
+    if (selectedRecordIds.length === 0) return;
+    try {
+      const res = await bulkUpdateMutation.mutateAsync({
+        recordIds: selectedRecordIds,
+        status: bulkStatus,
+        note: bulkNote,
+        excuseReason: bulkNote,
+      });
+      toast.success(res.message || `${selectedRecordIds.length} መዝገቦች ተስተካክለዋል`);
+      setSelectedRecordIds([]);
+      setBulkNote('');
+      setShowBulkEditModal(false);
+    } catch (err) {
+      toast.error(err.message || 'የቡድን ማስተካከያ አልተሳካም');
     }
   };
 
@@ -353,19 +515,22 @@ const AttendanceReports = () => {
       if (name === 'studentType' && value === 'distance') {
         next.shift = '';
       }
-      // If grade changed and courseId is no longer valid for that grade, clear courseId
+      // If grade changed and courseId is no longer valid for that grade, clear courseId & sessionId
       if (name === 'grade') {
         next.courseId = '';
+        next.sessionId = '';
       }
       return next;
     });
   };
 
   const handleResetFilters = () => {
+    setSelectedRecordIds([]);
     setFilters({
       startDate: '',
       endDate: '',
       courseId: '',
+      sessionId: '',
       grade: '',
       status: '',
       teacher: '',
@@ -530,8 +695,8 @@ const AttendanceReports = () => {
       }));
   }, [filteredRecords]);
 
-  // At-Risk Students (<75% attendance) from filtered logs
-  const atRiskStudentsInFilter = useMemo(() => {
+  // Comprehensive Per-Student Summary (with consecutive absence streak & risk tier)
+  const studentSummaries = useMemo(() => {
     const map = new Map();
     for (const r of filteredRecords) {
       const sObj = r.student;
@@ -546,27 +711,154 @@ const AttendanceReports = () => {
           id: idStr,
           studentCustomId: sObj?.studentId || '—',
           name,
-          grade: r.grade || sObj?.grade || '—',
-          attended: 0,
+          grade: r.grade || sObj?.grade || sObj?.batch || '—',
+          studentType: r.studentType || sObj?.studentType || 'regular',
+          shift: r.shift || sObj?.shift || 'weekend',
+          hasTelegram: Boolean(sObj?.telegramChatId),
+          present: 0,
+          late: 0,
           excused: 0,
           absent: 0,
+          attended: 0,
           total: 0,
+          history: [],
         });
       }
       const e = map.get(idStr);
       e.total++;
-      if (r.status === 'Present' || r.status === 'Late') e.attended++;
-      else if (r.status === 'Excused') e.excused++;
-      else if (r.status === 'Absent') e.absent++;
+      if (r.status === 'Present') {
+        e.present++;
+        e.attended++;
+      } else if (r.status === 'Late') {
+        e.late++;
+        e.attended++;
+      } else if (r.status === 'Excused') {
+        e.excused++;
+      } else if (r.status === 'Absent') {
+        e.absent++;
+      }
+      e.history.push({ dateKey: toEatDateKey(r.date), status: r.status });
     }
+
     return Array.from(map.values())
-      .map((s) => ({ ...s, rate: s.total > 0 ? Math.round((s.attended / s.total) * 100) : 0 }))
-      .filter((s) => s.absent > 0 && s.rate < 75)
-      .sort((a, b) => a.rate - b.rate || b.absent - a.absent);
+      .map((s) => {
+        // Compute current consecutive absent streak from most recent dates backwards
+        const sortedDesc = [...s.history].sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+        let consecutiveAbsent = 0;
+        for (const h of sortedDesc) {
+          if (h.status === 'Absent') consecutiveAbsent++;
+          else break;
+        }
+        const rate = s.total > 0 ? Math.round((s.attended / s.total) * 100) : 0;
+        return { ...s, rate, consecutiveAbsent };
+      })
+      .sort((a, b) => a.rate - b.rate || b.absent - a.absent || a.name.localeCompare(b.name));
+  }, [filteredRecords]);
+
+  // At-Risk Students (<75% attendance) from filtered logs
+  const atRiskStudentsInFilter = useMemo(
+    () => studentSummaries.filter((s) => s.absent > 0 && s.rate < 75),
+    [studentSummaries]
+  );
+
+  // Filtered per-student summary rows
+  const displayedStudentSummaries = useMemo(() => {
+    if (studentSummaryFilter === 'at_risk') return atRiskStudentsInFilter;
+    if (studentSummaryFilter === 'perfect') return studentSummaries.filter((s) => s.rate === 100 && s.total > 0);
+    return studentSummaries;
+  }, [studentSummaries, atRiskStudentsInFilter, studentSummaryFilter]);
+
+  // Attendance Matrix (Students x Dates Register Grid)
+  const matrixData = useMemo(() => {
+    const dateSet = new Set();
+    const rowMap = new Map();
+
+    for (const r of filteredRecords) {
+      const dKey = toEatDateKey(r.date);
+      if (!dKey) continue;
+      dateSet.add(dKey);
+
+      const sObj = r.student;
+      const key = sObj?._id || r.student || r.studentName;
+      if (!key) continue;
+      const idStr = String(key);
+      if (!rowMap.has(idStr)) {
+        const name = sObj
+          ? [sObj.firstName, sObj.middleName, sObj.lastName].filter(Boolean).join(' ').trim() || sObj.fullName || r.studentName
+          : r.studentName || 'ተማሪ';
+        rowMap.set(idStr, {
+          id: idStr,
+          studentCustomId: sObj?.studentId || '—',
+          name,
+          grade: r.grade || sObj?.grade || sObj?.batch || '—',
+          byDate: {},
+          attended: 0,
+          total: 0,
+        });
+      }
+      const entry = rowMap.get(idStr);
+      // Prefer Present/Late/Excused over Absent if multiple records exist on same day
+      const existing = entry.byDate[dKey];
+      if (!existing || existing === 'Absent') {
+        entry.byDate[dKey] = r.status;
+      }
+    }
+
+    const dates = Array.from(dateSet).sort((a, b) => a.localeCompare(b)).slice(-20);
+    const rows = Array.from(rowMap.values())
+      .map((row) => {
+        let attended = 0;
+        let total = 0;
+        dates.forEach((d) => {
+          const st = row.byDate[d];
+          if (st) {
+            total++;
+            if (st === 'Present' || st === 'Late') attended++;
+          }
+        });
+        return { ...row, attended, total, rate: total > 0 ? Math.round((attended / total) * 100) : 0 };
+      })
+      .sort((a, b) => a.grade.localeCompare(b.grade) || a.name.localeCompare(b.name));
+
+    return { dates, rows };
+  }, [filteredRecords]);
+
+  const toggleSelectRecord = useCallback((id) => {
+    setSelectedRecordIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  }, []);
+
+  const toggleSelectAllFiltered = useCallback(() => {
+    const allIds = filteredRecords.map((r) => r._id).filter(Boolean);
+    setSelectedRecordIds((prev) => (prev.length === allIds.length && allIds.length > 0 ? [] : allIds));
   }, [filteredRecords]);
 
   const columns = useMemo(
     () => [
+      {
+        id: 'select',
+        header: () => (
+          <input
+            type="checkbox"
+            checked={filteredRecords.length > 0 && selectedRecordIds.length === filteredRecords.length}
+            onChange={toggleSelectAllFiltered}
+            title="ሁሉንም ምረጥ"
+            className="w-4 h-4 rounded border-slate-300 text-[#1657b8] focus:ring-[#1657b8] cursor-pointer"
+          />
+        ),
+        cell: ({ row }) => {
+          const id = row.original._id;
+          return (
+            <input
+              type="checkbox"
+              checked={selectedRecordIds.includes(id)}
+              onChange={() => toggleSelectRecord(id)}
+              className="w-4 h-4 rounded border-slate-300 text-[#1657b8] focus:ring-[#1657b8] cursor-pointer"
+            />
+          );
+        },
+      },
       {
         accessorKey: 'studentName',
         header: ({ column }) => <DataTableColumnHeader column={column} title="ተማሪ" />,
@@ -689,13 +981,43 @@ const AttendanceReports = () => {
         },
       },
     ],
-    [handleOpenEdit, handleDeleteRecord]
+    [handleOpenEdit, handleDeleteRecord, filteredRecords.length, selectedRecordIds, toggleSelectAllFiltered, toggleSelectRecord]
   );
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12 font-sans">
+      {/* 🖨️ Print-Only Official Church Report Header */}
+      <div className="hidden print:block border-b-2 border-slate-800 pb-4 mb-4">
+        <div className="flex items-start justify-between">
+          <div>
+            <h1 className="text-xl font-black text-slate-900">
+              ተክለ ሳዊሮስ ሰንበት ትምህርት ቤት — የመገኘት ሪፖርት
+            </h1>
+            <p className="text-xs text-slate-600 mt-0.5">
+              የማህደረ ስብሐት ቅድስት ልደታ ለማርያም ደብረ መድኃኒት መድኃኒዓለም ቤተክርስቲያን
+            </p>
+          </div>
+          <div className="text-right text-xs text-slate-700">
+            <p className="font-bold">የታተመበት ቀን፦ {formatEthiopianDate(new Date())}</p>
+            <p>
+              {filters.grade ? `ክፍል፦ ${formatGradeAmharic(filters.grade)} • ` : 'ሁሉም ክፍሎች • '}
+              {filters.startDate || filters.endDate
+                ? `${filters.startDate || '...'} - ${filters.endDate || '...'}`
+                : 'ሁሉም ጊዜ'}
+            </p>
+          </div>
+        </div>
+        <div className="grid grid-cols-5 gap-2 mt-3 text-center text-xs border border-slate-300 rounded-lg p-2">
+          <div><strong>ጠቅላላ፦</strong> {totalCount}</div>
+          <div><strong>በሰዓቱ፦</strong> {presentCount}</div>
+          <div><strong>ዘግይተዋል፦</strong> {lateCount}</div>
+          <div><strong>በፈቃድ፦</strong> {excusedCount}</div>
+          <div><strong>ቀሪ፦</strong> {absentCount} ({attendanceRate}%)</div>
+        </div>
+      </div>
+
       {/* 🌟 1. Header Banner */}
-      <FadeIn direction="down" duration={0.35}>
+      <FadeIn direction="down" duration={0.35} className="print:hidden">
         <PageHeader
           title="የመገኘት ሪፖርቶች"
           subtitle="የማህደረ ስብሐት ቅድስት ልደታ ለማርያም ደብረ መድኃኒት መድኃኒዓለም ቤተክርስቲያን • ተክለ ሳዊሮስ ሰንበት ትምህርት ቤት"
@@ -731,9 +1053,9 @@ const AttendanceReports = () => {
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={handleSendSummaryToTelegram}
+                    onClick={() => setShowTelegramModal(true)}
                     disabled={sendingTelegram}
-                    className="gap-1.5 bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800"
+                    className="gap-1.5 bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800 cursor-pointer"
                   >
                     <Send className="w-3.5 h-3.5" />
                     <span>{sendingTelegram ? 'በመላክ ላይ...' : 'ወደ ቴሌግራም'}</span>
@@ -921,7 +1243,7 @@ const AttendanceReports = () => {
       </div>
 
       {/* 🌟 3. Smart Filter & Search Card with Mode & Shift Options */}
-      <Card variant="default" padding="md" className="space-y-4 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm">
+      <Card variant="default" padding="md" className="space-y-4 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm print:hidden">
         {/* Quick Date Presets Bar & Instant Search */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
           <div className="flex items-center gap-1.5 flex-wrap">
@@ -1118,6 +1440,29 @@ const AttendanceReports = () => {
           </div>
         </div>
 
+        {/* 9. Session Filter Row */}
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3 pt-1">
+          <div className="flex-1 sm:max-w-md space-y-1">
+            <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 flex items-center gap-1">
+              <Layers className="w-3 h-3 text-[#1657b8]" />
+              <span>ክፍለ-ጊዜ (Session) {sessionsList.length > 0 ? `(${sessionsList.length})` : ''}</span>
+            </label>
+            <select
+              name="sessionId"
+              value={filters.sessionId}
+              onChange={handleChange}
+              className="w-full p-2 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white outline-none focus:border-[#1657b8] cursor-pointer"
+            >
+              <option value="">ሁሉም ክፍለ-ጊዜዎች (All Sessions)</option>
+              {sessionsList.map((sess) => (
+                <option key={sess._id} value={sess._id}>
+                  📅 {sess.sessionDate} ({sess.startTime}-{sess.endTime}) — {sess.title || formatGradeAmharic(sess.grade)}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
         {/* Filter Action Buttons */}
         <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800">
           <button
@@ -1142,9 +1487,9 @@ const AttendanceReports = () => {
         </div>
       </Card>
 
-      {/* 🌟 4. Interactive View Tabs (Table vs Class Breakdown vs Shift Insights) */}
-      <div className="flex items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-2">
-        <div className="flex items-center gap-2">
+      {/* 🌟 4. Interactive View Tabs (Table vs Per-Student Summary vs Matrix Sheet vs Class Breakdown vs Shift Insights) */}
+      <div className="flex items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-2 overflow-x-auto print:hidden">
+        <div className="flex items-center gap-2 min-w-max">
           <button
             type="button"
             onClick={() => setActiveViewTab('table')}
@@ -1155,10 +1500,39 @@ const AttendanceReports = () => {
             }`}
           >
             <ClipboardCheck className="w-3.5 h-3.5" />
-            <span>📋 የተማሪዎች ዝርዝር መዝገብ</span>
+            <span>📋 ዝርዝር መዝገብ</span>
             <Badge variant={activeViewTab === 'table' ? 'approved' : 'neutral'} size="sm" className="ml-1">
               {totalCount}
             </Badge>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveViewTab('students')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+              activeViewTab === 'students'
+                ? 'bg-[#1657b8] text-white shadow-md'
+                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <UserCheck className="w-3.5 h-3.5" />
+            <span>👤 የተማሪዎች ማጠቃለያ</span>
+            <Badge variant={activeViewTab === 'students' ? 'approved' : 'neutral'} size="sm" className="ml-1">
+              {studentSummaries.length}
+            </Badge>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveViewTab('matrix')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+              activeViewTab === 'matrix'
+                ? 'bg-[#1657b8] text-white shadow-md'
+                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Grid3X3 className="w-3.5 h-3.5" />
+            <span>📅 የመገኘት ሠንጠረዥ</span>
           </button>
 
           <button
@@ -1171,7 +1545,7 @@ const AttendanceReports = () => {
             }`}
           >
             <GraduationCap className="w-3.5 h-3.5" />
-            <span>🏫 የክፍል-በ-ክፍል ንጽጽር</span>
+            <span>🏫 የክፍል ንጽጽር</span>
           </button>
 
           <button
@@ -1184,7 +1558,7 @@ const AttendanceReports = () => {
             }`}
           >
             <TrendingUp className="w-3.5 h-3.5" />
-            <span>📊 የፈረቃና የሰዓት ትንታኔ</span>
+            <span>📊 ትንታኔ</span>
           </button>
         </div>
       </div>
@@ -1239,7 +1613,34 @@ const AttendanceReports = () => {
               </div>
             </div>
           ) : (
-            <div className="p-4">
+            <div className="p-4 space-y-3">
+              {selectedRecordIds.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 print:hidden">
+                  <div className="flex items-center gap-2 text-xs font-black text-[#1657b8] dark:text-blue-300">
+                    <CheckSquare className="w-4 h-4" />
+                    <span>{selectedRecordIds.length} መዝገቦች ተመርጠዋል</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => setShowBulkEditModal(true)}
+                      className="bg-[#1657b8] hover:bg-[#124796] text-white text-xs font-bold gap-1.5 cursor-pointer"
+                    >
+                      <Edit2 className="w-3.5 h-3.5" />
+                      <span>የተመረጡትን በአንድ ጊዜ አስተካክል</span>
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setSelectedRecordIds([])}
+                      className="text-xs font-bold cursor-pointer"
+                    >
+                      ምርጫ አጽዳ
+                    </Button>
+                  </div>
+                </div>
+              )}
               <DataTable
                 columns={columns}
                 data={filteredRecords}
@@ -1247,6 +1648,278 @@ const AttendanceReports = () => {
                 emptyMessage="ምንም የመገኘት መረጃ አልተገኘም።"
                 emptyIcon={ClipboardCheck}
               />
+            </div>
+          )}
+        </Card>
+      )}
+
+      {/* 🌟 5b. Tab Content: Per-Student Summary */}
+      {activeViewTab === 'students' && (
+        <Card variant="default" padding="none" className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden rounded-3xl">
+          <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 print:hidden">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {[
+                { id: 'all', label: `ሁሉም (${studentSummaries.length})` },
+                { id: 'at_risk', label: `⚠️ አሳሳቢ <75% (${atRiskStudentsInFilter.length})` },
+                { id: 'perfect', label: `🌟 100% (${studentSummaries.filter((s) => s.rate === 100 && s.total > 0).length})` },
+              ].map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setStudentSummaryFilter(pill.id)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    studentSummaryFilter === pill.id
+                      ? 'bg-[#1657b8] text-white shadow-xs'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              {atRiskStudentsInFilter.length > 0 && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={sendingBulkReminders}
+                  onClick={() => handleSendBulkAtRiskReminders(atRiskStudentsInFilter)}
+                  className="gap-1.5 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800 text-xs font-bold cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>
+                    {sendingBulkReminders
+                      ? 'በመላክ ላይ...'
+                      : `ለ ${atRiskStudentsInFilter.length} አሳሳቢ ተማሪዎች ማሳሰቢያ ላክ`}
+                  </span>
+                </Button>
+              )}
+              {displayedStudentSummaries.length > 0 && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => downloadStudentSummaryCSV(displayedStudentSummaries)}
+                  className="gap-1.5 text-xs font-bold cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>ማጠቃለያ CSV</span>
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {displayedStudentSummaries.length === 0 ? (
+            <div className="py-12 text-center text-xs text-slate-400">
+              በዚህ ማጣሪያ ውስጥ የተማሪ መረጃ አልተገኘም።
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                    <th className="py-3 px-4 font-black">#</th>
+                    <th className="py-3 px-4 font-black">ተማሪ</th>
+                    <th className="py-3 px-3 font-black">ክፍል</th>
+                    <th className="py-3 px-3 font-black text-center">ጠቅላላ</th>
+                    <th className="py-3 px-3 font-black text-center text-emerald-600">በሰዓቱ</th>
+                    <th className="py-3 px-3 font-black text-center text-amber-600">ዘግይቷል</th>
+                    <th className="py-3 px-3 font-black text-center text-blue-600">በፈቃድ</th>
+                    <th className="py-3 px-3 font-black text-center text-rose-600">ቀሪ</th>
+                    <th className="py-3 px-3 font-black text-center">ተከታታይ ቀሪ</th>
+                    <th className="py-3 px-3 font-black text-center">ምጣኔ (%)</th>
+                    <th className="py-3 px-4 font-black text-right print:hidden">ድርጊት</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {displayedStudentSummaries.map((s, idx) => (
+                    <tr
+                      key={s.id}
+                      className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                    >
+                      <td className="py-3 px-4 font-mono text-slate-400">{idx + 1}</td>
+                      <td className="py-3 px-4">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFilters((prev) => ({ ...prev, search: s.name }));
+                            setActiveViewTab('table');
+                          }}
+                          className="text-left group cursor-pointer"
+                        >
+                          <p className="font-bold text-slate-900 dark:text-white group-hover:text-[#1657b8] transition-colors">
+                            {s.name}
+                          </p>
+                          <p className="text-[10px] text-slate-400 font-mono">{s.studentCustomId}</p>
+                        </button>
+                      </td>
+                      <td className="py-3 px-3 font-semibold text-slate-600 dark:text-slate-300">
+                        {formatGradeAmharic(s.grade)}
+                      </td>
+                      <td className="py-3 px-3 text-center font-bold">{s.total}</td>
+                      <td className="py-3 px-3 text-center font-bold text-emerald-600">{s.present}</td>
+                      <td className="py-3 px-3 text-center font-bold text-amber-600">{s.late}</td>
+                      <td className="py-3 px-3 text-center font-bold text-blue-600">{s.excused}</td>
+                      <td className="py-3 px-3 text-center font-bold text-rose-600">{s.absent}</td>
+                      <td className="py-3 px-3 text-center">
+                        {s.consecutiveAbsent >= 2 ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300">
+                            🔥 {s.consecutiveAbsent} ቀን
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">{s.consecutiveAbsent}</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 text-center">
+                        <span
+                          className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-black ${
+                            s.rate >= 85
+                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                              : s.rate >= 75
+                              ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                              : 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                          }`}
+                        >
+                          {s.rate}%
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right print:hidden">
+                        <button
+                          type="button"
+                          disabled={sendingDmId === s.id}
+                          onClick={(e) => handleSendAtRiskDm(s, e)}
+                          title="በቴሌግራም ማሳሰቢያ ላክ"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 hover:bg-sky-100 text-[11px] font-bold transition-colors disabled:opacity-50 cursor-pointer"
+                        >
+                          <Send className="w-3 h-3" />
+                          <span>ማሳሰቢያ</span>
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      )}
+
+      {/* 🌟 5c. Tab Content: Attendance Sheet Matrix (Students x Dates Grid) */}
+      {activeViewTab === 'matrix' && (
+        <Card variant="default" padding="none" className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden rounded-3xl">
+          <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                <Grid3X3 className="w-4 h-4 text-[#1657b8]" />
+                <span>የመገኘት መመዝገቢያ ሠንጠረዥ (Students × Dates)</span>
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                <span className="font-bold text-emerald-600">✓</span> በሰዓቱ •{' '}
+                <span className="font-bold text-amber-600">L</span> ዘግይቷል •{' '}
+                <span className="font-bold text-blue-600">E</span> በፈቃድ •{' '}
+                <span className="font-bold text-rose-600">✗</span> ቀሪ (የቅርብ ጊዜ እስከ 20 ቀናት)
+              </p>
+            </div>
+            <div className="flex items-center gap-2 print:hidden">
+              {matrixData.rows.length > 0 && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => downloadMatrixCSV(matrixData.dates, matrixData.rows)}
+                  className="gap-1.5 text-xs font-bold cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>ሠንጠረዥ CSV</span>
+                </Button>
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => window.print()}
+                className="gap-1.5 text-xs font-bold cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5 text-blue-600" />
+                <span>ሠንጠረዥ አትም</span>
+              </Button>
+            </div>
+          </div>
+
+          {matrixData.rows.length === 0 || matrixData.dates.length === 0 ? (
+            <div className="py-12 text-center text-xs text-slate-400">
+              ለመመዝገቢያ ሠንጠረዥ በቂ መረጃ አልተገኘም።
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700">
+                    <th className="py-2.5 px-3 font-black sticky left-0 bg-slate-50 dark:bg-slate-800 z-10 min-w-[180px] border-r border-slate-200 dark:border-slate-700">
+                      ተማሪ / ክፍል
+                    </th>
+                    {matrixData.dates.map((d) => (
+                      <th key={d} className="py-2 px-1.5 text-center font-bold whitespace-nowrap min-w-[56px]">
+                        <div className="text-[10px] text-slate-800 dark:text-slate-200 leading-tight">
+                          {formatEthiopianDate(d).split(',')[0]}
+                        </div>
+                        <div className="text-[9px] text-slate-400 font-mono">{d.slice(5)}</div>
+                      </th>
+                    ))}
+                    <th className="py-2.5 px-3 text-center font-black border-l border-slate-200 dark:border-slate-700">
+                      ምጣኔ
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {matrixData.rows.map((row) => (
+                    <tr key={row.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                      <td className="py-2 px-3 sticky left-0 bg-white dark:bg-slate-900 z-10 border-r border-slate-200 dark:border-slate-700">
+                        <p className="font-bold text-slate-900 dark:text-white truncate max-w-[175px]">{row.name}</p>
+                        <p className="text-[10px] text-slate-400 truncate">
+                          {formatGradeAmharic(row.grade)} • {row.studentCustomId}
+                        </p>
+                      </td>
+                      {matrixData.dates.map((d) => {
+                        const st = row.byDate[d];
+                        const cellStyle =
+                          st === 'Present'
+                            ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300'
+                            : st === 'Late'
+                            ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300'
+                            : st === 'Excused'
+                            ? 'bg-blue-100 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300'
+                            : st === 'Absent'
+                            ? 'bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300'
+                            : 'text-slate-300 dark:text-slate-700';
+                        const symbol =
+                          st === 'Present' ? '✓' : st === 'Late' ? 'L' : st === 'Excused' ? 'E' : st === 'Absent' ? '✗' : '·';
+                        return (
+                          <td key={d} className="py-1.5 px-1 text-center">
+                            <span
+                              title={st ? `${formatEthiopianDate(d)}: ${st}` : 'መዝገብ የለም'}
+                              className={`inline-flex items-center justify-center w-6 h-6 rounded-lg font-black text-[11px] ${cellStyle}`}
+                            >
+                              {symbol}
+                            </span>
+                          </td>
+                        );
+                      })}
+                      <td className="py-2 px-3 text-center font-black border-l border-slate-200 dark:border-slate-700">
+                        <span
+                          className={
+                            row.rate >= 80
+                              ? 'text-emerald-600'
+                              : row.rate >= 65
+                              ? 'text-amber-600'
+                              : 'text-rose-600'
+                          }
+                        >
+                          {row.rate}%
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </Card>
@@ -1443,9 +2116,22 @@ const AttendanceReports = () => {
                 <AlertTriangle className="w-4 h-4" />
                 <span>ዝቅተኛ ተገኝነት ያላቸው (&lt;75%)</span>
               </h3>
-              <span className="text-xs font-black px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300">
-                {atRiskStudentsInFilter.length} ተማሪዎች
-              </span>
+              <div className="flex items-center gap-2">
+                {atRiskStudentsInFilter.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={sendingBulkReminders}
+                    onClick={() => handleSendBulkAtRiskReminders(atRiskStudentsInFilter)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold transition-colors disabled:opacity-50 cursor-pointer"
+                  >
+                    <Send className="w-3 h-3" />
+                    <span>{sendingBulkReminders ? 'በመላክ ላይ...' : 'ለሁሉም ላክ'}</span>
+                  </button>
+                )}
+                <span className="text-xs font-black px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300">
+                  {atRiskStudentsInFilter.length} ተማሪዎች
+                </span>
+              </div>
             </div>
             {atRiskStudentsInFilter.length === 0 ? (
               <p className="text-xs text-emerald-600 dark:text-emerald-400 py-4 text-center font-semibold">
@@ -1544,6 +2230,22 @@ const AttendanceReports = () => {
                 <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
                   ምክንያት / ማስታወሻ (Note / Excuse Reason)
                 </label>
+                <div className="flex flex-wrap gap-1.5 mb-2">
+                  {EXCUSE_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setEditNote(preset)}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                        editNote === preset
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-blue-50'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
                 <textarea
                   rows={3}
                   value={editNote}
@@ -1571,6 +2273,169 @@ const AttendanceReports = () => {
                   {updateAttendanceMutation.isPending ? 'በማስቀመጥ ላይ...' : 'ለውጡን አስቀምጥ'}
                 </Button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 🌟 Bulk Status Update Modal */}
+      {showBulkEditModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs print:hidden">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 max-w-md w-full border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="text-base font-black text-slate-900 dark:text-white">
+                  የቡድን መገኘት ማስተካከያ
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {selectedRecordIds.length} የተመረጡ መዝገቦችን በአንድ ጊዜ አስተካክል
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBulkEditModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-2">
+                {[
+                  { value: 'Present', label: '✅ ተገኝቷል (Present)', active: 'bg-emerald-600 text-white border-emerald-600' },
+                  { value: 'Late', label: '🕒 ዘግይቷል (Late)', active: 'bg-amber-500 text-white border-amber-500' },
+                  { value: 'Excused', label: '📋 በፈቃድ (Excused)', active: 'bg-blue-600 text-white border-blue-600' },
+                  { value: 'Absent', label: '❌ አልተገኘም (Absent)', active: 'bg-rose-600 text-white border-rose-600' },
+                ].map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setBulkStatus(opt.value)}
+                    className={`p-2.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                      bulkStatus === opt.value
+                        ? `${opt.active} shadow-sm`
+                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                  ምክንያት / ማስታወሻ (አማራጭ)
+                </label>
+                <div className="flex flex-wrap gap-1.5 mb-2">
+                  {EXCUSE_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setBulkNote(preset)}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                        bulkNote === preset
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="text"
+                  value={bulkNote}
+                  onChange={(e) => setBulkNote(e.target.value)}
+                  placeholder="ማስታወሻ ያስገቡ..."
+                  className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white outline-none focus:border-[#1657b8]"
+                />
+              </div>
+
+              <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
+                <Button variant="outline" size="sm" onClick={() => setShowBulkEditModal(false)} className="cursor-pointer">
+                  ተመለስ
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={handleBulkSaveEdit}
+                  disabled={bulkUpdateMutation.isPending}
+                  className="bg-[#1657b8] hover:bg-[#124796] text-white font-black cursor-pointer"
+                >
+                  {bulkUpdateMutation.isPending ? 'በማስቀመጥ ላይ...' : `${selectedRecordIds.length} መዝገቦችን አስቀምጥ`}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 🌟 Send Report Summary to Telegram Modal */}
+      {showTelegramModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs print:hidden">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 max-w-md w-full border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
+                  <Send className="w-4 h-4 text-sky-600" />
+                  <span>ሪፖርቱን ወደ ቴሌግራም ላክ</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {totalCount} መዝገቦች • {attendanceRate}% የመገኘት ምጣኔ
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTelegramModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5 text-xs">
+              <label className="flex items-center gap-3 p-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={tgSendToSelf}
+                  onChange={(e) => setTgSendToSelf(e.target.checked)}
+                  className="w-4 h-4 rounded text-[#1657b8]"
+                />
+                <div>
+                  <p className="font-bold text-slate-900 dark:text-white">ወደ የግል ቴሌግራም አካውንቴ</p>
+                  <p className="text-[11px] text-slate-500">ማጠቃለያው ለአስተዳዳሪው በግል ይላካል</p>
+                </div>
+              </label>
+
+              <label className="flex items-center gap-3 p-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={tgSendToGroups}
+                  onChange={(e) => setTgSendToGroups(e.target.checked)}
+                  className="w-4 h-4 rounded text-[#1657b8]"
+                />
+                <div>
+                  <p className="font-bold text-slate-900 dark:text-white">
+                    ወደ የክፍል ቴሌግራም ግሩፖች {filters.grade ? `(${formatGradeAmharic(filters.grade)})` : '(ሁሉም)'}
+                  </p>
+                  <p className="text-[11px] text-slate-500">በተመረጠው ክፍልና ፈረቃ ላሉ ግሩፖች ይላካል</p>
+                </div>
+              </label>
+            </div>
+
+            <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
+              <Button variant="outline" size="sm" onClick={() => setShowTelegramModal(false)} className="cursor-pointer">
+                ተመለስ
+              </Button>
+              <Button
+                size="sm"
+                onClick={handleSendSummaryToTelegram}
+                disabled={sendingTelegram || (!tgSendToSelf && !tgSendToGroups)}
+                className="bg-sky-600 hover:bg-sky-700 text-white font-black gap-1.5 cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{sendingTelegram ? 'በመላክ ላይ...' : 'አሁን ላክ'}</span>
+              </Button>
             </div>
           </div>
         </div>

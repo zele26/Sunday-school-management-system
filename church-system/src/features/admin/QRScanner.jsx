@@ -132,6 +132,9 @@ const QRScanner = () => {
   const [rosterSearch, setRosterSearch] = useState('');
   const [rosterStatusFilter, setRosterStatusFilter] = useState('all');
   const [updatingRosterId, setUpdatingRosterId] = useState(null);
+  const [isBulkMarkingRoster, setIsBulkMarkingRoster] = useState(false);
+  const [excusePromptStudent, setExcusePromptStudent] = useState(null);
+  const [excuseReasonDraft, setExcuseReasonDraft] = useState('');
   const [manualMode, setManualMode] = useState(false);
 
   // Manual session configuration (Fallback mode)
@@ -389,7 +392,7 @@ const QRScanner = () => {
   };
 
   // One-tap mark student directly inside Live Roster modal
-  const handleRosterQuickMark = async (student, status) => {
+  const handleRosterQuickMark = async (student, status, excuseReason = '') => {
     if (!selectedSession) return;
     setUpdatingRosterId(student.studentId);
     try {
@@ -400,6 +403,7 @@ const QRScanner = () => {
           qrCode: student.code || student.studentId,
           studentName: student.name,
           status,
+          excuseReason,
           isManual: true,
         }),
       });
@@ -410,7 +414,7 @@ const QRScanner = () => {
         setSessionRoster((prev) =>
           prev.map((row) =>
             row.studentId === student.studentId
-              ? { ...row, status, scannedAt: new Date().toISOString() }
+              ? { ...row, status, excuseReason: excuseReason || row.excuseReason, scannedAt: new Date().toISOString() }
               : row
           )
         );
@@ -447,6 +451,62 @@ const QRScanner = () => {
       setUpdatingRosterId(null);
     }
   };
+
+  // Bulk mark all remaining (not yet arrived) students in this session
+  const handleRosterBulkMarkUnmarked = async (status) => {
+    if (!selectedSession) return;
+    const pendingCount = sessionRoster.filter((s) => s.status === 'Not Scanned Yet').length;
+    if (pendingCount === 0) {
+      toast.info(isAm ? 'ሁሉም ተማሪዎች ቀድመው ተመዝግበዋል' : 'All students are already marked');
+      return;
+    }
+    const labelAm = status === 'Present' ? 'ተገኝቷል' : status === 'Excused' ? 'በፈቃድ' : 'ቀሪ';
+    if (
+      !window.confirm(
+        isAm
+          ? `ያልተመዘገቡ ${pendingCount} ተማሪዎችን በአንድ ጊዜ «${labelAm}» ብለው መመዝገብ እርግጠኛ ነዎት?`
+          : `Mark all ${pendingCount} remaining unmarked students as ${status}?`
+      )
+    ) {
+      return;
+    }
+    setIsBulkMarkingRoster(true);
+    try {
+      const res = await apiFetch(`/api/education/attendance/sessions/${selectedSession._id}/bulk-mark`, {
+        method: 'POST',
+        body: JSON.stringify({ status, onlyUnmarked: true }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        playFeedback('success', soundEnabled);
+        toast.success(data.message || `${data.totalAffected || pendingCount} students marked ${status}`);
+        setSessionRoster((prev) =>
+          prev.map((row) => (row.status === 'Not Scanned Yet' ? { ...row, status } : row))
+        );
+        if (data.sessionStats) {
+          const updatedSess = { ...selectedSession, stats: data.sessionStats };
+          setSelectedSession(updatedSess);
+          selectedSessionRef.current = updatedSess;
+          setTodaySessions((prev) => prev.map((s) => (s._id === updatedSess._id ? updatedSess : s)));
+        }
+      } else {
+        toast.error(data.message || (isAm ? 'የቡድን ምዝገባው አልተሳካም' : 'Bulk mark failed'));
+      }
+    } catch {
+      toast.error(isAm ? 'የኔትወርክ ስህተት አጋጥሟል' : 'Network error');
+    } finally {
+      setIsBulkMarkingRoster(false);
+    }
+  };
+
+  const rosterStatusCounts = useMemo(() => {
+    const counts = { all: sessionRoster.length, unscanned: 0, Present: 0, Late: 0, Excused: 0, Absent: 0 };
+    sessionRoster.forEach((s) => {
+      if (s.status === 'Not Scanned Yet') counts.unscanned++;
+      else if (counts[s.status] !== undefined) counts[s.status]++;
+    });
+    return counts;
+  }, [sessionRoster]);
 
   const filteredSessionRoster = useMemo(() => {
     return sessionRoster.filter((s) => {
@@ -1736,6 +1796,56 @@ const QRScanner = () => {
                 </button>
               </div>
 
+              {/* Live Progress Bar & Bulk Unmarked Actions */}
+              {sessionRoster.length > 0 && (
+                <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70 space-y-2.5">
+                  <div className="flex items-center justify-between text-[11px] font-bold">
+                    <span className="text-slate-600 dark:text-slate-300">
+                      {isAm ? 'የምዝገባ ሂደት' : 'Check-in Progress'}:{' '}
+                      <strong className="text-slate-900 dark:text-white">
+                        {rosterStatusCounts.all - rosterStatusCounts.unscanned} / {rosterStatusCounts.all}
+                      </strong>
+                    </span>
+                    <span className="text-[#0f4c9c] dark:text-blue-400 font-black">
+                      {Math.round(((rosterStatusCounts.all - rosterStatusCounts.unscanned) / rosterStatusCounts.all) * 100)}%
+                    </span>
+                  </div>
+                  <div className="w-full h-2 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-gradient-to-r from-emerald-500 to-[#0f4c9c] transition-all duration-300"
+                      style={{
+                        width: `${Math.round(((rosterStatusCounts.all - rosterStatusCounts.unscanned) / rosterStatusCounts.all) * 100)}%`,
+                      }}
+                    />
+                  </div>
+                  {rosterStatusCounts.unscanned > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <span className="text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                        ⏳ {rosterStatusCounts.unscanned} {isAm ? 'ያልተመዘገቡ ተማሪዎች ቀርተዋል' : 'not yet arrived'}
+                      </span>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          disabled={isBulkMarkingRoster}
+                          onClick={() => handleRosterBulkMarkUnmarked('Present')}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold disabled:opacity-50 cursor-pointer"
+                        >
+                          {isAm ? 'ቀሪዎችን ተገኝቷል በል' : 'Mark Remaining Present'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBulkMarkingRoster}
+                          onClick={() => handleRosterBulkMarkUnmarked('Absent')}
+                          className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold disabled:opacity-50 cursor-pointer"
+                        >
+                          {isAm ? 'ቀሪዎችን አልተገኘም በል' : 'Mark Remaining Absent'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Search & Status Filter Bar inside Live Roster */}
               <div className="flex flex-col sm:flex-row gap-2">
                 <div className="relative flex-1">
@@ -1750,12 +1860,12 @@ const QRScanner = () => {
                 </div>
                 <div className="flex items-center gap-1 overflow-x-auto">
                   {[
-                    { id: 'all', label: isAm ? 'ሁሉም' : 'All' },
-                    { id: 'unscanned', label: isAm ? 'ያልተቃኙ' : 'Pending' },
-                    { id: 'Present', label: isAm ? 'ተገኝተዋል' : 'Present' },
-                    { id: 'Late', label: isAm ? 'ዘግይተዋል' : 'Late' },
-                    { id: 'Excused', label: isAm ? 'ፈቃድ' : 'Excused' },
-                    { id: 'Absent', label: isAm ? 'ቀሪ' : 'Absent' },
+                    { id: 'all', label: `${isAm ? 'ሁሉም' : 'All'} (${rosterStatusCounts.all})` },
+                    { id: 'unscanned', label: `${isAm ? 'ያልተቃኙ' : 'Pending'} (${rosterStatusCounts.unscanned})` },
+                    { id: 'Present', label: `${isAm ? 'ተገኝተዋል' : 'Present'} (${rosterStatusCounts.Present})` },
+                    { id: 'Late', label: `${isAm ? 'ዘግይተዋል' : 'Late'} (${rosterStatusCounts.Late})` },
+                    { id: 'Excused', label: `${isAm ? 'ፈቃድ' : 'Excused'} (${rosterStatusCounts.Excused})` },
+                    { id: 'Absent', label: `${isAm ? 'ቀሪ' : 'Absent'} (${rosterStatusCounts.Absent})` },
                   ].map((tab) => (
                     <button
                       key={tab.id}
@@ -1772,6 +1882,63 @@ const QRScanner = () => {
                   ))}
                 </div>
               </div>
+
+              {/* Inline Preset Excuse Reason Bar */}
+              {excusePromptStudent && (
+                <div className="p-3 rounded-2xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-blue-900 dark:text-blue-200">
+                      📋 {excusePromptStudent.name} — {isAm ? 'የፈቃድ ምክንያት ይምረጡ' : 'Select excuse reason'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExcusePromptStudent(null);
+                        setExcuseReasonDraft('');
+                      }}
+                      className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {['ህመም', 'ጉዞ', 'የቤተሰብ ጉዳይ', 'ፈተና', 'የሥራ ጫና'].map((reason) => (
+                      <button
+                        key={reason}
+                        type="button"
+                        onClick={() => {
+                          handleRosterQuickMark(excusePromptStudent, 'Excused', reason);
+                          setExcusePromptStudent(null);
+                          setExcuseReasonDraft('');
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-700 text-blue-700 dark:text-blue-300 font-bold hover:bg-blue-600 hover:text-white transition-colors cursor-pointer"
+                      >
+                        {reason}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={excuseReasonDraft}
+                      onChange={(e) => setExcuseReasonDraft(e.target.value)}
+                      placeholder={isAm ? 'ሌላ ምክንያት ይጻፉ...' : 'Other reason...'}
+                      className="flex-1 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-700 bg-white dark:bg-slate-900 text-xs outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleRosterQuickMark(excusePromptStudent, 'Excused', excuseReasonDraft.trim() || 'በፈቃድ');
+                        setExcusePromptStudent(null);
+                        setExcuseReasonDraft('');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-blue-600 text-white font-bold cursor-pointer"
+                    >
+                      {isAm ? 'አስቀምጥ' : 'Save'}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Table / List with Interactive One-Tap Check-In */}
               <div className="flex-1 overflow-y-auto space-y-2 pr-1">
@@ -1815,7 +1982,14 @@ const QRScanner = () => {
                             key={opt.value}
                             type="button"
                             disabled={updatingRosterId === s.studentId}
-                            onClick={() => handleRosterQuickMark(s, opt.value)}
+                            onClick={() => {
+                              if (opt.value === 'Excused') {
+                                setExcusePromptStudent(s);
+                                setExcuseReasonDraft(s.excuseReason || '');
+                              } else {
+                                handleRosterQuickMark(s, opt.value);
+                              }
+                            }}
                             className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-all cursor-pointer disabled:opacity-50 ${
                               s.status === opt.value
                                 ? `${opt.active} shadow-xs`

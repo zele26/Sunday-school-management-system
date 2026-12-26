@@ -1707,6 +1707,144 @@ exports.getAvailableTakers = async (req, res) => {
   }
 };
 
+// ============================================================================
+// BULK MARK SESSION ATTENDANCE (Unmarked or Selected Students)
+// ============================================================================
+exports.bulkMarkSessionAttendance = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { studentIds, status = 'Present', excuseReason = '', onlyUnmarked = false } = req.body;
+
+    const allowedStatuses = ['Present', 'Late', 'Excused', 'Absent'];
+    if (!allowedStatuses.includes(status)) {
+      return res.status(400).json({ success: false, message: 'ትክክለኛ የመገኘት ሁኔታ ይምረጡ (Invalid status)' });
+    }
+
+    const session = await ClassSession.findById(id);
+    if (!session) {
+      return res.status(404).json({ success: false, message: 'ክፍለ-ጊዜው አልተገኘም (Session not found)' });
+    }
+
+    if (!isTakerAuthorized(req.user, session)) {
+      return res.status(403).json({ success: false, message: 'ለዚህ ክፍለ-ጊዜ ተገኝነት የመመዝገብ ፈቃድ የለዎትም' });
+    }
+
+    if (session.status === 'cancelled') {
+      return res.status(400).json({ success: false, message: 'የተሰረዘ ክፍለ-ጊዜ ላይ ተገኝነት መመዝገብ አይቻልም' });
+    }
+
+    // Resolve target students: either explicitly provided IDs or all expected students for this session
+    let targetStudents = [];
+    if (Array.isArray(studentIds) && studentIds.length > 0) {
+      const validIds = studentIds.filter((sid) => mongoose.Types.ObjectId.isValid(sid));
+      targetStudents = await Student.find({ _id: { $in: validIds } }).lean();
+    } else {
+      targetStudents = await Student.find(getExpectedStudentsQuery(session)).lean();
+    }
+
+    if (targetStudents.length === 0) {
+      return res.status(200).json({
+        success: true,
+        updatedCount: 0,
+        createdCount: 0,
+        sessionStats: session.stats,
+        message: 'ምንም የሚመዘገብ ተማሪ አልተገኘም',
+      });
+    }
+
+    const existingRecords = await Attendance.find({
+      sessionId: session._id,
+      student: { $in: targetStudents.map((s) => s._id) },
+    });
+    const existingByStudent = new Map(existingRecords.map((r) => [r.student.toString(), r]));
+
+    const now = new Date();
+    const sessionDateObj = new Date(`${session.sessionDate}T12:00:00.000+03:00`);
+    const month = now.getMonth();
+    const year = now.getFullYear();
+    const academicYear = month >= 5 && month <= 11 ? `${year}/${year + 1}` : `${year - 1}/${year}`;
+    const semester = month >= 5 && month <= 11 ? 'First' : 'Second';
+
+    let createdCount = 0;
+    let updatedCount = 0;
+
+    for (const stu of targetStudents) {
+      const existing = existingByStudent.get(stu._id.toString());
+      if (existing) {
+        if (onlyUnmarked) continue;
+        existing.status = status;
+        if (excuseReason) {
+          existing.excuseReason = excuseReason;
+          existing.note = excuseReason;
+        }
+        existing.scanMethod = 'manual_override';
+        existing.recordedBy = req.user._id;
+        await existing.save();
+        updatedCount++;
+      } else {
+        await Attendance.create({
+          sessionId: session._id,
+          session: session.title || session.grade || 'Session',
+          student: stu._id,
+          studentProfileId: stu.studentProfileId || null,
+          course: session.course || null,
+          studentName: getStudentFullName(stu),
+          grade: stu.grade || stu.batch || session.grade || '',
+          studentType: stu.studentType || 'regular',
+          shift: stu.shift || session.shift || '',
+          teacher: req.user._id,
+          teacherName: req.user.fullName || '',
+          date: Number.isNaN(sessionDateObj.getTime()) ? now : sessionDateObj,
+          checkInTime: now,
+          scannedAt: now,
+          scanMethod: 'manual_override',
+          status,
+          excuseReason: excuseReason || '',
+          note: excuseReason || '',
+          recordedBy: req.user._id,
+          academicYear,
+          semester,
+        });
+        createdCount++;
+      }
+    }
+
+    // Recalculate accurate session stats
+    const [expectedCount, presentCount, lateCount, absentCount, excusedCount] = await Promise.all([
+      Student.countDocuments(getExpectedStudentsQuery(session)),
+      Attendance.countDocuments({ sessionId: session._id, status: 'Present' }),
+      Attendance.countDocuments({ sessionId: session._id, status: 'Late' }),
+      Attendance.countDocuments({ sessionId: session._id, status: 'Absent' }),
+      Attendance.countDocuments({ sessionId: session._id, status: 'Excused' }),
+    ]);
+
+    session.stats = { expectedCount, presentCount, lateCount, absentCount, excusedCount };
+    await session.save();
+
+    const totalAffected = createdCount + updatedCount;
+    const statusAm =
+      status === 'Present'
+        ? 'ተገኝቷል'
+        : status === 'Late'
+        ? 'ዘግይቷል'
+        : status === 'Excused'
+        ? 'በፈቃድ'
+        : 'አልተገኘም';
+
+    res.json({
+      success: true,
+      createdCount,
+      updatedCount,
+      totalAffected,
+      sessionStats: session.stats,
+      message: `✅ ${totalAffected} ተማሪዎች «${statusAm}» ተብለው በተሳካ ሁኔታ ተመዝግበዋል!`,
+    });
+  } catch (err) {
+    console.error('bulkMarkSessionAttendance error:', err);
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
 // Helper: Day names
 function getDayName(dayIndex) {
   const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
