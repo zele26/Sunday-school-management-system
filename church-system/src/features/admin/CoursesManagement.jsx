@@ -58,8 +58,9 @@ const CoursesManagement = () => {
     reValidateMode: 'onChange',
     defaultValues: {
       name: '',
+      description: '',
       studentType: 'regular',
-      grade: 'Grade 7',
+      grade: 'Grade 1',
       bibleTheme: '',
       teacher: '',
       dayOfWeek: '',
@@ -89,8 +90,9 @@ const CoursesManagement = () => {
     setShowScheduleDetails(false);
     reset({
       name: '',
+      description: '',
       studentType: 'regular',
-      grade: 'Grade 7',
+      grade: 'Grade 1',
       bibleTheme: '',
       teacher: '',
       dayOfWeek: '',
@@ -109,8 +111,9 @@ const CoursesManagement = () => {
     setShowScheduleDetails(Boolean(c.dayOfWeek || c.startTime || c.schedule));
     reset({
       name: c.name || '',
+      description: c.description || '',
       studentType: c.studentType || 'regular',
-      grade: c.grade || 'Grade 7',
+      grade: c.grade || 'Grade 1',
       bibleTheme: c.bibleTheme || '',
       teacher: c.teacher?._id || c.teacher || '',
       dayOfWeek: c.dayOfWeek || '',
@@ -224,11 +227,14 @@ const CoursesManagement = () => {
       {
         accessorKey: 'status',
         header: ({ column }) => <DataTableColumnHeader column={column} title="ሁኔታ" />,
-        cell: ({ getValue }) => (
-          <Badge variant={getValue() === 'Active' ? 'approved' : 'neutral'} size="sm">
-            {getValue() === 'Active' ? 'ንቁ' : 'የማይሰራ'}
-          </Badge>
-        ),
+        cell: ({ getValue }) => {
+          const isActive = String(getValue() || 'active').toLowerCase() === 'active';
+          return (
+            <Badge variant={isActive ? 'approved' : 'neutral'} size="sm">
+              {isActive ? 'ንቁ' : 'የማይሰራ'}
+            </Badge>
+          );
+        },
       },
       {
         id: 'actions',
@@ -402,8 +408,8 @@ const CoursesManagement = () => {
 
       {/* Course Create/Edit Modal */}
       {showModal && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <Card variant="elevated" padding="lg" className="w-full max-w-lg space-y-4 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+          <div className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl p-5 sm:p-6 w-full max-w-lg space-y-4 max-h-[90vh] overflow-y-auto">
             <h3 className="text-lg font-bold text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-3">
               {editingCourse ? 'ኮርስ አርም' : 'አዲስ ኮርስ ፍጠር'}
             </h3>
@@ -427,6 +433,18 @@ const CoursesManagement = () => {
                 />
               </div>
 
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">
+                  አጭር መግለጫ (አማራጭ)
+                </label>
+                <textarea
+                  {...register('description')}
+                  rows={2}
+                  placeholder="የኮርሱ አጭር መግለጫ..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                />
+              </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">
@@ -439,10 +457,10 @@ const CoursesManagement = () => {
                 </div>
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">
-                    ደረጃ
+                    ደረጃ (1ኛ – 12ኛ ክፍል)
                   </label>
                   <Select {...register('grade')}>
-                    {[7, 8, 9, 10, 11, 12].map((g) => (
+                    {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((g) => (
                       <option key={g} value={`Grade ${g}`}>
                         {g}ኛ ክፍል
                       </option>
@@ -572,7 +590,7 @@ const CoursesManagement = () => {
                 </Button>
               </div>
             </form>
-          </Card>
+          </div>
         </div>
       )}
     </div>

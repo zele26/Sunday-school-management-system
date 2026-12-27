@@ -3,6 +3,7 @@ const express = require('express');
 const router = express.Router();
 const { protect } = require('../../middleware/auth');
 const Student = require('../../models/Student');
+const Course = require('../../models/education/Course');
 const Attendance = require('../../models/education/Attendance');
 const ClassSession = require('../../models/education/ClassSession');
 const Lesson = require('../../models/education/Lesson');
@@ -235,7 +236,7 @@ const getStudentAttendance = async (req, res) => {
 router.get('/attendance', getStudentAttendance);
 router.get('/my-attendance', getStudentAttendance);
 
-// ---------- My Courses (enrolled) ----------
+// ---------- My Courses (explicitly assigned + active courses for student's grade) ----------
 const getStudentCourses = async (req, res) => {
   try {
     const student = await Student.findById(req.student._id)
@@ -245,10 +246,36 @@ const getStudentCourses = async (req, res) => {
       })
       .lean();
 
-    // Only return courses that were explicitly assigned to the student
-    const coursesList = (student?.courses || []).filter(Boolean);
+    const explicitCourses = (student?.courses || []).filter(Boolean);
+    const byId = new Map();
+    for (const c of explicitCourses) {
+      if (c && c._id) byId.set(String(c._id), c);
+    }
 
-    res.json(coursesList);
+    // Also include active courses created for the student's grade (normalized: "10ኛ ክፍል" === "Grade 10" === "10")
+    const rawGrade = student?.grade || student?.batch || '';
+    const gradeNumMatch = String(rawGrade).match(/\d+/);
+    const normalizedGrade = gradeNumMatch ? `Grade ${parseInt(gradeNumMatch[0], 10)}` : String(rawGrade).trim();
+    const isDistance = String(student?.studentType || '').toLowerCase() === 'distance';
+
+    if (normalizedGrade && !isDistance) {
+      const gradeCourses = await Course.find({
+        grade: normalizedGrade,
+        studentType: { $ne: 'distance' },
+        status: { $in: ['active', 'Active', undefined, null] },
+      })
+        .populate('teacher', 'fullName email phone')
+        .sort({ order: 1, createdAt: -1 })
+        .lean();
+
+      for (const gc of gradeCourses) {
+        if (gc && gc._id && !byId.has(String(gc._id))) {
+          byId.set(String(gc._id), gc);
+        }
+      }
+    }
+
+    res.json(Array.from(byId.values()));
   } catch (err) {
     console.error('Student courses error:', err);
     res.status(500).json({ message: err.message });

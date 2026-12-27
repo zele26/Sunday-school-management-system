@@ -60,13 +60,35 @@ router.get('/:id', async (req, res) => {
   }
 });
 
-// POST /api/education/courses – create course (admin only)
-router.post('/', authorize('admin'), async (req, res) => {
+const COURSE_ADMIN_ROLES = ['admin', 'superadmin', 'department_admin'];
+
+const normalizeCourseGrade = (val) => {
+  if (!val) return undefined;
+  const s = String(val).trim();
+  if (!s) return undefined;
+  if (/^batch\s*\d+/i.test(s)) return s;
+  const m = s.match(/\d+/);
+  if (m) {
+    const n = parseInt(m[0], 10);
+    if (n >= 1 && n <= 12) return `Grade ${n}`;
+  }
+  return s;
+};
+
+// POST /api/education/courses – create course (admin / superadmin / department_admin)
+router.post('/', authorize(...COURSE_ADMIN_ROLES), async (req, res) => {
   try {
     const courseData = { ...req.body };
 
-    if (!courseData.name) {
+    if (!courseData.name || !String(courseData.name).trim()) {
       return res.status(400).json({ success: false, message: 'Course name is required' });
+    }
+    courseData.name = String(courseData.name).trim();
+    if (courseData.grade) {
+      courseData.grade = normalizeCourseGrade(courseData.grade);
+    }
+    if (!courseData.status) {
+      courseData.status = 'active';
     }
 
     // Clean and normalize teacher ID
@@ -136,10 +158,13 @@ router.post('/', authorize('admin'), async (req, res) => {
   }
 });
 
-// PUT /api/education/courses/:id – update course (admin only)
-router.put('/:id', authorize('admin'), async (req, res) => {
+// PUT /api/education/courses/:id – update course (admin / superadmin / department_admin)
+router.put('/:id', authorize(...COURSE_ADMIN_ROLES), async (req, res) => {
   try {
     const updates = { ...req.body };
+    if (updates.grade) {
+      updates.grade = normalizeCourseGrade(updates.grade);
+    }
     const oldCourse = await EducationCourse.findById(req.params.id);
     if (!oldCourse) return res.status(404).json({ success: false, message: 'Course not found' });
 
@@ -225,8 +250,8 @@ router.put('/:id', authorize('admin'), async (req, res) => {
   }
 });
 
-// DELETE /api/education/courses/:id – delete course (admin only)
-router.delete('/:id', authorize('admin'), async (req, res) => {
+// DELETE /api/education/courses/:id – delete course (admin / superadmin / department_admin)
+router.delete('/:id', authorize(...COURSE_ADMIN_ROLES), async (req, res) => {
   try {
     const course = await EducationCourse.findByIdAndDelete(req.params.id);
     if (!course) return res.status(404).json({ success: false, message: 'Course not found' });

@@ -2,6 +2,7 @@
 
 // src/features/student/StudentResources.jsx
 import React, { useState, useEffect, useMemo } from 'react';
+import { useSearchParams, Link } from 'react-router-dom';
 import {
   Search,
   Download,
@@ -12,6 +13,7 @@ import {
   Music,
   Maximize2,
   Minimize2,
+  ArrowLeft,
 } from 'lucide-react';
 import { apiFetch } from '../../api/apiClient';
 import { formatEthiopianDate } from '../../utils/ethiopianDate';
@@ -125,16 +127,21 @@ const detectViewerMode = (resource, url) => {
 };
 
 const StudentResources = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeCourseId = searchParams.get('courseId') || '';
+  const activeCourseName = searchParams.get('courseName') || '';
+
   const [resources, setResources] = useState([]);
   const [loading, setLoading] = useState(true);
   const [category, setCategory] = useState('all'); // 'all' | 'docs' | 'media' | 'links'
+  const [scope, setScope] = useState('all'); // 'all' | 'course' | 'grade'
   const [searchTerm, setSearchTerm] = useState('');
   const [viewer, setViewer] = useState(null); // { resource, url, mode }
   const [isExpanded, setIsExpanded] = useState(false);
 
   useEffect(() => {
     fetchResources();
-  }, []);
+  }, [activeCourseId]);
 
   useEffect(() => {
     if (!viewer) return undefined;
@@ -149,8 +156,12 @@ const StudentResources = () => {
   }, [viewer]);
 
   const fetchResources = async () => {
+    setLoading(true);
     try {
-      const res = await apiFetch('/api/resources/student/my');
+      const endpoint = activeCourseId
+        ? `/api/resources/student/my?courseId=${encodeURIComponent(activeCourseId)}`
+        : '/api/resources/student/my';
+      const res = await apiFetch(endpoint);
       if (res.ok) {
         const data = await res.json();
         setResources(Array.isArray(data) ? data : []);
@@ -160,6 +171,10 @@ const StudentResources = () => {
     } finally {
       setLoading(false);
     }
+  };
+
+  const clearCourseFilter = () => {
+    setSearchParams({});
   };
 
   const openInPageViewer = (resource, url) => {
@@ -172,6 +187,11 @@ const StudentResources = () => {
   const filtered = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return resources.filter((r) => {
+      if (!activeCourseId) {
+        const hasCourse = Boolean(r.course?._id || r.course);
+        if (scope === 'course' && !hasCourse) return false;
+        if (scope === 'grade' && hasCourse) return false;
+      }
       if (category === 'docs' && !['PDF', 'Book', 'Document'].includes(r.resourceType)) return false;
       if (category === 'media' && !['Audio', 'Video', 'YouTube', 'Image'].includes(r.resourceType)) return false;
       if (category === 'links' && r.resourceType !== 'Link' && !r.externalLink) return false;
@@ -181,7 +201,7 @@ const StudentResources = () => {
       }
       return true;
     });
-  }, [resources, category, searchTerm]);
+  }, [resources, category, scope, activeCourseId, searchTerm]);
 
   if (loading) {
     return (
@@ -197,16 +217,61 @@ const StudentResources = () => {
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
         <div>
           <h2 className="text-2xl font-extrabold text-slate-800 dark:text-white tracking-tight">
-            📚 የመማሪያ ማቴሪያሎች
+            {activeCourseId
+              ? `📘 ${activeCourseName || resources[0]?.course?.name || 'የኮርስ'} ማቴሪያሎች`
+              : '📚 የመማሪያ ማቴሪያሎች'}
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            ለክፍልዎ የተመደቡ የፒዲኤፍ መጻሕፍት፣ ማስታወሻዎች፣ የድምፅና የቪዲዮ ትምህርቶች — ሳይወጡ እዚህው ይመልከቱ
+            {activeCourseId
+              ? 'ለዚህ ኮርስ ብቻ የተመደቡ የመማሪያ ግብአቶች — ሳይወጡ እዚህው ይመልከቱ'
+              : 'ለክፍልዎ የተመደቡ የፒዲኤፍ መጻሕፍት፣ ማስታወሻዎች፣ የድምፅና የቪዲዮ ትምህርቶች — ሳይወጡ እዚህው ይመልከቱ'}
           </p>
         </div>
-        <Badge variant="gold" size="sm">
-          {resources.length} ማቴሪያሎች
-        </Badge>
+        <div className="flex items-center gap-2">
+          {activeCourseId && (
+            <button
+              type="button"
+              onClick={clearCourseFilter}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-white text-xs font-bold cursor-pointer transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> ሁሉንም ማቴሪያሎች አሳይ
+            </button>
+          )}
+          <Badge variant="gold" size="sm">
+            {resources.length} ማቴሪያሎች
+          </Badge>
+        </div>
       </div>
+
+      {/* Scope Filter (All vs Course vs General Grade) when not locked to a single course */}
+      {!activeCourseId && resources.some((r) => Boolean(r.course?._id || r.course)) && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {[
+            { id: 'all', label: `📚 ሁሉም (${resources.length})` },
+            {
+              id: 'grade',
+              label: `🏫 የክፍል አጠቃላይ (${resources.filter((r) => !(r.course?._id || r.course)).length})`,
+            },
+            {
+              id: 'course',
+              label: `📘 በኮርስ የተመደቡ (${resources.filter((r) => Boolean(r.course?._id || r.course)).length})`,
+            },
+          ].map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => setScope(s.id)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                scope === s.id
+                  ? 'bg-slate-900 dark:bg-amber-400 text-white dark:text-slate-950 border-slate-900 dark:border-amber-400'
+                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+              }`}
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Category Filter + Search */}
       {resources.length > 0 && (
@@ -246,11 +311,22 @@ const StudentResources = () => {
       )}
 
       {filtered.length === 0 ? (
-        <Card variant="default" padding="lg" className="text-center text-slate-400 py-14 space-y-2">
+        <Card variant="default" padding="lg" className="text-center text-slate-400 py-14 space-y-3">
           <BookOpen className="w-10 h-10 mx-auto opacity-40" />
           <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
-            ምንም የተመደቡ የመማሪያ ማቴሪያሎች አልተገኙም።
+            {activeCourseId
+              ? 'ለዚህ ኮርስ ብቻ የተመደበ ማቴሪያል እስካሁን የለም።'
+              : 'ምንም የተመደቡ የመማሪያ ማቴሪያሎች አልተገኙም።'}
           </p>
+          {activeCourseId && (
+            <button
+              type="button"
+              onClick={clearCourseFilter}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1657b8] hover:bg-[#124796] text-white text-xs font-bold cursor-pointer"
+            >
+              📚 የክፍሉን አጠቃላይ ማቴሪያሎች ይመልከቱ
+            </button>
+          )}
         </Card>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
