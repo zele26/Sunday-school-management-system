@@ -1495,6 +1495,62 @@ const formatShiftLabelAm = (shift, studentType) => {
   return 'ቀን';
 };
 
+const escapeTgHtml = (val) =>
+  String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
+const buildVisualProgressBar = (rate) => {
+  const clamped = Math.max(0, Math.min(100, Number(rate) || 0));
+  const filled = Math.round(clamped / 10);
+  const empty = 10 - filled;
+  const fillChar = clamped >= 85 ? '🟩' : clamped >= 70 ? '🟨' : '🟧';
+  return `${fillChar.repeat(filled)}${'⬜'.repeat(empty)}  <b>${clamped}%</b>`;
+};
+
+const getSpiritualEncouragement = (rate, attended = 0) => {
+  const r = Number(rate) || 0;
+  if (r >= 85) {
+    return {
+      icon: '🌟',
+      title: 'ድንቅ መንፈሳዊ ትጋት!',
+      message:
+        'በቤተ እግዚአብሔር በመገኘትዎ እጅግ ደስ ተሰኝተናል፤ እግዚአብሔር ጸጋውንና በረከቱን ያብዛልዎት!',
+      verse: '«በቤትህ የሚኖሩ ሁሉ ምስጉኖች ናቸው፤ ለዓለምና ለዘላለምም ያመሰግኑሃል።»',
+      ref: 'መዝሙረ ዳዊት 84፥4',
+    };
+  }
+  if (r >= 70) {
+    return {
+      icon: '💛',
+      title: 'መልካም መንፈሳዊ ጉዞ!',
+      message:
+        'ትንሽ ተጨማሪ ትጋት ቢጨምሩ የላቀ መንፈሳዊ ፍሬ ያፈራሉ፤ በሚቀጥሉት ክፍለ-ጊዜያት አብረን እንድንማር እንጠብቅዎታለን!',
+      verse: '«መልካምንም ለማድረግ አንታክት፤ ባንዝልም በጊዜው እናጭዳለን።»',
+      ref: 'ገላትያ 6፥9',
+    };
+  }
+  if (attended === 0) {
+    return {
+      icon: '🕊️',
+      title: 'በጉባኤያችን እጅግ ናፍቀንዎታል!',
+      message:
+        'ቤተ ክርስቲያን ሁልጊዜ በፍቅር ትቀበልዎታለች፤ በሚቀጥለው ክፍለ-ጊዜ አብረን እንድንማርና እንድንባረክ በፍቅር እንጋብዝዎታለን።',
+      verse: '«ወደ እግዚአብሔር ቤት እንሂድ ባሉኝ ጊዜ ደስ አለኝ።»',
+      ref: 'መዝሙረ ዳዊት 122፥1',
+    };
+  }
+  return {
+    icon: '🕊️',
+    title: 'በጉባኤያችን መገኘትዎ ትልቅ ደስታ ነው!',
+    message:
+      'ባለፈው ጊዜ ጥቂት ክፍለ-ጊዜያት ቢያልፍዎትም፣ በሚቀጥሉት ቀናት በትጋት በመገኘት መንፈሳዊ ሕይወትዎን እንዲያበለጽጉ በፍቅር እንጋብዝዎታለን።',
+    verse: '«ወደ እግዚአብሔር ቤት እንሂድ ባሉኝ ጊዜ ደስ አለኝ።»',
+    ref: 'መዝሙረ ዳዊት 122፥1',
+  };
+};
+
 const buildStudentPeriodicTelegramText = ({
   studentName,
   studentCustomId,
@@ -1512,38 +1568,56 @@ const buildStudentPeriodicTelegramText = ({
   const ethStart = formatEthiopianDate(`${startDate}T12:00:00Z`);
   const ethEnd = formatEthiopianDate(`${endDate}T12:00:00Z`);
   const rate = stats.rate ?? 0;
-  const statusLine =
-    rate >= 90
-      ? '🌟 ድንቅ ትጋት! በዚህ መልካም ሁኔታ ይቀጥሉ።'
-      : rate >= 75
-      ? '✅ ጥሩ ተገኝነት! ከ75% በላይ ነው።'
-      : '⚠️ ከ75% በታች — እባክዎ የመገኘት ክትትልዎን ያጠናክሩ።';
+  const spiritual = getSpiritualEncouragement(rate, stats.attended ?? 0);
 
-  const lines = [
-    title,
-    '🏛 ተክለ ሳዊሮስ ሰንበት ትምህርት ቤት',
-    '━━━━━━━━━━━━━━━━━━━━',
-    `👤 ተማሪ፦ ${studentName}${studentCustomId && studentCustomId !== '—' ? ` (${studentCustomId})` : ''}`,
-    `🏫 ክፍል፦ ${formatGradeLabelAm(grade)} (${formatShiftLabelAm(shift, studentType)})`,
-    `🗓 ጊዜ፦ ${periodLabel}`,
-    `📅 ${ethStart} — ${ethEnd}`,
+  const safeName = escapeTgHtml(studentName);
+  const safeId = studentCustomId && studentCustomId !== '—' ? ` <code>${escapeTgHtml(studentCustomId)}</code>` : '';
+  const safeGrade = escapeTgHtml(formatGradeLabelAm(grade));
+  const safeShift = escapeTgHtml(formatShiftLabelAm(shift, studentType));
+  const safePeriod = escapeTgHtml(periodLabel);
+
+  const summaryLines = [
+    `👤 <b>${safeName}</b>${safeId}`,
+    `🏫 ${safeGrade} (${safeShift})`,
+    `🗓 ${safePeriod}`,
+    `<i>📅 ${escapeTgHtml(ethStart)} — ${escapeTgHtml(ethEnd)}</i>`,
     '',
-    '📈 የመገኘት ማጠቃለያ፦',
-    `• አጠቃላይ ክፍለ-ጊዜ፦ ${stats.totalSessions}`,
-    `• የተገኙበት፦ ${stats.attended}${stats.late > 0 ? ` (ዘግይቶ: ${stats.late})` : ''}`,
-    ...(stats.excused > 0 ? [`• በፈቃድ፦ ${stats.excused}`] : []),
-    `• የቀሩበት፦ ${stats.absent}`,
-    `• የመገኘት ምጣኔ፦ ${rate}%`,
+    buildVisualProgressBar(rate),
     '',
-    statusLine,
+    `• የተካሄዱ ክፍለ-ጊዜያት፦ <b>${stats.totalSessions}</b>`,
+    `• 🟢 የተገኙበት፦ <b>${stats.attended}</b>${stats.late > 0 ? ` <i>(ዘግይቶ: ${stats.late})</i>` : ''}`,
+    ...(stats.excused > 0 ? [`• 🔵 በፈቃድ፦ <b>${stats.excused}</b>`] : []),
+    `• 🔴 የቀሩበት፦ <b>${stats.absent}</b>`,
+  ];
+
+  const spiritualCard = [
+    `${spiritual.icon} <b>${spiritual.title}</b>`,
+    spiritual.message,
+    '',
+    `<i>📖 ${spiritual.verse}</i>`,
+    `<i>— ${spiritual.ref}</i>`,
+  ].join('\n');
+
+  const parts = [
+    `✝️ <b>ሰላመ እግዚአብሔር ከእርስዎ ጋር ይሁን!</b>`,
+    `<b>${title}</b>`,
+    `<i>⛪ ተክለ ሳዊሮስ ሰንበት ትምህርት ቤት</i>`,
+    '',
+    `<blockquote>${summaryLines.join('\n')}</blockquote>`,
+    '',
+    `<blockquote>${spiritualCard}</blockquote>`,
   ];
 
   if (customNote && String(customNote).trim()) {
-    lines.push('', `💬 መልእክት፦ ${String(customNote).trim()}`);
+    parts.push('', `💬 <b>ከሰንበት ት/ቤቱ መልእክት፦</b>\n<i>${escapeTgHtml(String(customNote).trim())}</i>`);
   }
 
-  lines.push('━━━━━━━━━━━━━━━━━━━━', '📌 ዝርዝር ሪፖርትዎን በተማሪ ዳሽቦርድዎ ላይ ማየት ይችላሉ።');
-  return lines.join('\n');
+  parts.push(
+    '',
+    `🙏 <b>እግዚአብሔር ይባርክዎት!</b> <i>በቀጣዩ ክፍለ-ጊዜ እንገናኝ።</i>`
+  );
+
+  return parts.join('\n');
 };
 
 router.post('/send-periodic', async (req, res) => {
@@ -1775,7 +1849,27 @@ router.post('/send-periodic', async (req, res) => {
             stats: item.stats,
             customNote,
           });
-          const sent = await safeSendMessage(item.chatId, text);
+          const portalBase = String(process.env.FRONTEND_URL || process.env.WEB_APP_URL || '').replace(/\/+$/, '');
+          const tgOpts = {
+            parse_mode: 'HTML',
+            ...(portalBase.startsWith('https://')
+              ? {
+                  reply_markup: {
+                    inline_keyboard: [
+                      [{ text: '🎓 የተማሪ ዳሽቦርድ ክፈት (Open Dashboard)', url: `${portalBase}/dashboard/attendance` }],
+                      [{ text: '📊 ሙሉ የመገኘት ታሪኬ', callback_data: 'cmd_attendance' }],
+                    ],
+                  },
+                }
+              : {
+                  reply_markup: {
+                    inline_keyboard: [
+                      [{ text: '📊 ሙሉ የመገኘት ታሪኬ', callback_data: 'cmd_attendance' }],
+                    ],
+                  },
+                }),
+          };
+          const sent = await safeSendMessage(item.chatId, text, tgOpts);
           if (sent) {
             telegramSent++;
             telegramOutcomeByStudent.set(item.student.toString(), { status: 'sent', sentAt: new Date() });

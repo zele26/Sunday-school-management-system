@@ -333,50 +333,80 @@ const StudentAttendance = () => {
                   {periodicReports.length} {isAmharic ? 'ሪፖርቶች' : 'reports'}
                 </span>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {periodicReports.map((rep) => {
                   const st = rep.stats || {};
-                  const rRate = st.rate ?? 0;
+                  const rRate = Math.max(0, Math.min(100, Number(st.rate ?? 0)));
                   const badgeCls =
                     rRate >= 85
                       ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                      : rRate >= 75
+                      : rRate >= 70
                       ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
                       : 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300';
+                  const barCls =
+                    rRate >= 85 ? 'bg-emerald-500' : rRate >= 70 ? 'bg-amber-500' : 'bg-rose-500';
+                  const spiritualLine =
+                    rRate >= 85
+                      ? (isAmharic
+                          ? '🌟 ድንቅ መንፈሳዊ ትጋት! እግዚአብሔር ጸጋውን ያብዛልዎት።'
+                          : '🌟 Wonderful spiritual dedication! God bless you.')
+                      : rRate >= 70
+                      ? (isAmharic
+                          ? '💛 መልካም ጉዞ! በቀጣይ ክፍለ-ጊዜያት በበለጠ ትጋት እንገናኝ።'
+                          : '💛 Good progress! Let us keep growing in consistency.')
+                      : (isAmharic
+                          ? '🕊️ በጉባኤያችን ናፍቀንዎታል! በቀጣዩ ክፍለ-ጊዜ በፍቅር እንጠብቅዎታለን።'
+                          : '🕊️ We missed you in class — we warmly welcome you next session!');
+                  const verseLine =
+                    rRate >= 85
+                      ? (isAmharic ? '📖 «በቤትህ የሚኖሩ ሁሉ ምስጉኖች ናቸው።» (መዝ 84፥4)' : '📖 “Blessed are those who dwell in Your house.” (Ps 84:4)')
+                      : rRate >= 70
+                      ? (isAmharic ? '📖 «መልካምንም ለማድረግ አንታክት።» (ገላ 6፥9)' : '📖 “Let us not grow weary while doing good.” (Gal 6:9)')
+                      : (isAmharic ? '📖 «ወደ እግዚአብሔር ቤት እንሂድ ባሉኝ ጊዜ ደስ አለኝ።» (መዝ 122፥1)' : '📖 “I was glad when they said to me, Let us go to the house of the Lord.” (Ps 122:1)');
+
                   return (
                     <div
                       key={rep._id}
-                      className="p-3.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-2"
+                      className="rounded-xl overflow-hidden border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/80 shadow-2xs flex flex-col justify-between"
                     >
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="bg-gradient-to-r from-[#123d82] to-[#1657b8] text-white px-4 py-3 flex items-center justify-between gap-2">
                         <div className="min-w-0">
-                          <span className="text-[10px] font-bold uppercase text-[#1e3a8a] dark:text-blue-400">
-                            {rep.periodType === 'quarterly'
-                              ? (isAmharic ? '📆 የሩብ ዓመት ሪፖርት' : '📆 Quarterly')
-                              : (isAmharic ? '📊 ወርሃዊ ሪፖርት' : '📊 Monthly')}
+                          <span className="text-[10px] font-bold text-amber-300 block">
+                            ✝️ {rep.periodType === 'quarterly'
+                              ? (isAmharic ? 'የሩብ ዓመት ሪፖርት' : 'Quarterly Report')
+                              : (isAmharic ? 'ወርሃዊ ሪፖርት' : 'Monthly Report')}
                           </span>
-                          <p className="font-bold text-sm text-slate-900 dark:text-white truncate">{rep.periodLabel}</p>
+                          <p className="font-bold text-sm truncate">{rep.periodLabel}</p>
                         </div>
                         <span className={`px-2.5 py-1 rounded-lg text-xs font-black shrink-0 ${badgeCls}`}>
                           {rRate}%
                         </span>
                       </div>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        📅 {formatEthiopianDate(`${rep.startDate}T12:00:00Z`)} — {formatEthiopianDate(`${rep.endDate}T12:00:00Z`)}
-                      </p>
-                      <div className="flex flex-wrap items-center gap-3 text-xs pt-1 border-t border-slate-200/60 dark:border-slate-700/60">
-                        <span>{isAmharic ? 'ክፍለ-ጊዜ' : 'Sessions'}: <strong>{st.totalSessions ?? 0}</strong></span>
-                        <span className="text-emerald-600 dark:text-emerald-400">{isAmharic ? 'የተገኙ' : 'Attended'}: <strong>{st.attended ?? 0}</strong></span>
-                        {(st.excused ?? 0) > 0 && (
-                          <span className="text-blue-600 dark:text-blue-400">{isAmharic ? 'ፈቃድ' : 'Excused'}: <strong>{st.excused}</strong></span>
-                        )}
-                        <span className="text-rose-600 dark:text-rose-400">{isAmharic ? 'ቀሪ' : 'Absent'}: <strong>{st.absent ?? 0}</strong></span>
-                      </div>
-                      {rep.customNote && (
-                        <p className="text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900/60 px-2.5 py-1.5 rounded-lg border border-slate-200/60 dark:border-slate-700/60">
-                          💬 {rep.customNote}
+                      <div className="p-3.5 space-y-2.5">
+                        <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                          <div className={`h-full rounded-full ${barCls}`} style={{ width: `${rRate}%` }} />
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          📅 {formatEthiopianDate(`${rep.startDate}T12:00:00Z`)} — {formatEthiopianDate(`${rep.endDate}T12:00:00Z`)}
                         </p>
-                      )}
+                        <div className="flex flex-wrap items-center gap-3 text-xs pt-1 border-t border-slate-200/60 dark:border-slate-700/60">
+                          <span>{isAmharic ? 'ክፍለ-ጊዜ' : 'Sessions'}: <strong>{st.totalSessions ?? 0}</strong></span>
+                          <span className="text-emerald-600 dark:text-emerald-400">{isAmharic ? 'የተገኙ' : 'Attended'}: <strong>{st.attended ?? 0}</strong></span>
+                          {(st.excused ?? 0) > 0 && (
+                            <span className="text-blue-600 dark:text-blue-400">{isAmharic ? 'ፈቃድ' : 'Excused'}: <strong>{st.excused}</strong></span>
+                          )}
+                          <span className="text-rose-600 dark:text-rose-400">{isAmharic ? 'ቀሪ' : 'Absent'}: <strong>{st.absent ?? 0}</strong></span>
+                        </div>
+                        <div className="rounded-lg bg-amber-50/80 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-800/40 px-3 py-2 space-y-1">
+                          <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-100">{spiritualLine}</p>
+                          <p className="text-[10.5px] italic text-[#1657b8] dark:text-amber-300">{verseLine}</p>
+                        </div>
+                        {rep.customNote && (
+                          <p className="text-[11px] text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/60 px-2.5 py-1.5 rounded-lg border border-slate-200/60 dark:border-slate-700/60">
+                            💬 {rep.customNote}
+                          </p>
+                        )}
+                      </div>
                     </div>
                   );
                 })}

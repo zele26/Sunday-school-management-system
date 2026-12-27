@@ -437,6 +437,27 @@ const chunkText = (text, maxLength = 3900) => {
 /**
  * Safe message sender with auto-chunking, markdown fallback and error resilience
  */
+const escapeTgHtml = (val) =>
+  String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
+const buildVisualBar = (rate) => {
+  const clamped = Math.max(0, Math.min(100, Number(rate) || 0));
+  const filled = Math.round(clamped / 10);
+  const empty = 10 - filled;
+  const fillChar = clamped >= 85 ? '🟩' : clamped >= 70 ? '🟨' : '🟧';
+  return `${fillChar.repeat(filled)}${'⬜'.repeat(empty)}  <b>${clamped}%</b>`;
+};
+
+const polishTelegramText = (raw) =>
+  String(raw || '')
+    .replace(/^\s*╭[─━═]+╮\s*\n?/gm, '')
+    .replace(/^\s*╰[─━═]+╯\s*\n?/gm, '──────────────\n')
+    .replace(/^\s{2,}(?=[^\s•├└─])/gm, '')
+    .replace(/[━─═]{16,}/g, '──────────────');
+
 const safeSendMessage = async (chatId, text, options = {}) => {
   if (!botInstance && process.env.TELEGRAM_BOT_TOKEN) {
     try {
@@ -452,7 +473,8 @@ const safeSendMessage = async (chatId, text, options = {}) => {
 
   if (!text || typeof text !== 'string') return null;
 
-  const chunks = chunkText(text, 3900);
+  const polished = polishTelegramText(text);
+  const chunks = chunkText(polished, 3900);
   let lastResult = null;
 
   for (const chunk of chunks) {
@@ -478,10 +500,14 @@ const safeSendMessage = async (chatId, text, options = {}) => {
         try {
           const fallbackOpts = { ...options };
           delete fallbackOpts.parse_mode;
-          sent = await botInstance.sendMessage(chatId, chunk, fallbackOpts);
+          const plainChunk = options.parse_mode === 'HTML' ? chunk.replace(/<[^>]+>/g, '') : chunk;
+          sent = await botInstance.sendMessage(chatId, plainChunk, fallbackOpts);
         } catch (fallbackErr) {
           try {
-            sent = await botInstance.sendMessage(chatId, chunk.replace(/[*_`[\]()]/g, ''));
+            sent = await botInstance.sendMessage(
+              chatId,
+              chunk.replace(/<[^>]+>/g, '').replace(/[*_`[\]()]/g, '')
+            );
           } catch (finalErr) {
             console.error(`❌ Telegram sendMessage completely failed for chat ${chatId}:`, finalErr.message);
           }
@@ -505,9 +531,10 @@ const safeSendMessage = async (chatId, text, options = {}) => {
  */
 const safeSendPhoto = async (chatId, photoBuffer, caption, options = {}) => {
   if (!botInstance) return null;
+  const cleanCaption = caption ? polishTelegramText(caption) : caption;
   try {
     return await botInstance.sendPhoto(chatId, photoBuffer, {
-      caption,
+      caption: cleanCaption,
       ...options,
     });
   } catch (err) {
@@ -944,32 +971,31 @@ const initTelegramBot = async () => {
           );
         }
 
-        let welcomeMsg = `╭──────────────────────────────╮\n`;
-        welcomeMsg += `    ⛪ *ተክለ ሳዊሮስ ሰንበት ትምህርት ቤት* ⛪\n`;
-        welcomeMsg += `    ✝️ *ደብረ መድኃኒት መድኃኔዓለም ቤ/ክ* ✝️\n`;
-        welcomeMsg += `╰──────────────────────────────╯\n\n`;
-        welcomeMsg += `✨ *በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ አምላክ አሜን።*\n\n`;
-        welcomeMsg += `ሰላም *${firstName}*፣ እንኳን ወደ *ተክለ ሳዊሮስ ሰንበት ት/ቤት* ይፋዊ የቴሌግራም ዲጂታል አገልግሎት በደህና መጡ! 🕊️\n\n`;
+        const safeFirstName = escapeTgHtml(msg.from?.first_name || 'ተማሪ');
+        let welcomeMsg = `⛪ <b>ተክለ ሳዊሮስ ሰንበት ትምህርት ቤት</b>\n`;
+        welcomeMsg += `<i>✝️ ደብረ መድኃኒት መድኃኔዓለም ቤተክርስቲያን</i>\n\n`;
+        welcomeMsg += `<i>✨ በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ አምላክ አሜን።</i>\n\n`;
+        welcomeMsg += `ሰላም <b>${safeFirstName}</b>፣ እንኳን ወደ ተክለ ሳዊሮስ ሰንበት ት/ቤት ይፋዊ የቴሌግራም ዲጂታል አገልግሎት በደህና መጡ! 🕊️\n\n`;
 
         if (student) {
-          const studentName = escapeMd([student.firstName, student.middleName, student.lastName].filter(Boolean).join(' '));
-          welcomeMsg += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
-          welcomeMsg += `✅ *የተገናኘ የተማሪ ማህደር (Linked Student)*\n`;
-          welcomeMsg += `👤 *ስም፦* ${studentName}\n`;
-          welcomeMsg += `🏷️ *መለያ ቁጥር፦* \`${student.studentId || '-'}\`\n`;
-          welcomeMsg += `📚 *ክፍል፦* ${escapeMd(student.grade || student.batch || '-')}\n`;
-          welcomeMsg += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n`;
-          welcomeMsg += `ከዚህ በታች ያሉትን አዝራሮች በመጠቀም መረጃዎን ማግኘት ወይም ሙሉውን የተማሪ ፖርታል በቴሌግራም ውስጥ መክፈት ይችላሉ፦`;
+          const studentName = escapeTgHtml([student.firstName, student.middleName, student.lastName].filter(Boolean).join(' '));
+          const stuGrade = escapeTgHtml(student.grade || student.batch || '—');
+          const stuId = escapeTgHtml(student.studentId || '—');
+          welcomeMsg += `<blockquote>✅ <b>የተገናኘ የተማሪ ማህደር</b>\n`;
+          welcomeMsg += `👤 ስም፦ <b>${studentName}</b>\n`;
+          welcomeMsg += `🏷️ መለያ፦ <code>${stuId}</code>\n`;
+          welcomeMsg += `🏫 ክፍል፦ <b>${stuGrade}</b></blockquote>\n\n`;
+          welcomeMsg += `ከታች ያሉትን አዝራሮች በመጫን መረጃዎን፣ የመገኘት ታሪክዎንና ትምህርቶችዎን ማግኘት ይችላሉ፦`;
         } else if (isStaff) {
-          welcomeMsg += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
-          welcomeMsg += `🛡️ *የመምህር / አስተዳዳሪ መዳረሻ ተረጋግጧል*\n`;
-          welcomeMsg += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n`;
-          welcomeMsg += `የተገኝነት ሪፖርቶችን (\`/report\`), ቀሪ ተማሪዎችን (\`/absentees\`), እና ፈጣን መገኘት መመዝገቢያ (\`/checkin\`) ከዚህ በታች መጠቀም ይችላሉ፦`;
+          welcomeMsg += `<blockquote>🛡️ <b>የመምህር / አስተዳዳሪ መዳረሻ ተረጋግጧል</b>\n`;
+          welcomeMsg += `• <code>/report</code> — የተገኝነት ሪፖርቶች\n`;
+          welcomeMsg += `• <code>/absentees</code> — የዕለቱ ቀሪ ተማሪዎች\n`;
+          welcomeMsg += `• <code>/checkin</code> — ፈጣን መገኘት መመዝገቢያ</blockquote>`;
         } else {
-          welcomeMsg += `✨ *አዲስ ተማሪ ከሆኑ፦*\n`;
-          welcomeMsg += `በቀጥታ በኦንላይን ለመመዝገብ ከታች ያለውን *"📝 አዲስ ተማሪ ምዝገባ (Register Now)"* የሚለውን ይጫኑ።\n\n`;
-          welcomeMsg += `💡 *ቀድመው የተመዘገቡ ተማሪ ከሆኑ፦*\n`;
-          welcomeMsg += `እባክዎ ከታች ያለውን *"📱 ስልክ ቁጥር ያገናኙ (Link Phone)"* የሚለውን አዝራር በመጫን በሰንበት ት/ቤቱ የተመዘገቡበትን ስልክ ቁጥር ያጋሩ።`;
+          welcomeMsg += `<blockquote>✨ <b>አዲስ ተማሪ ከሆኑ፦</b>\n`;
+          welcomeMsg += `ከታች «📝 አዲስ ተማሪ ምዝገባ» የሚለውን ይጫኑ።\n\n`;
+          welcomeMsg += `📱 <b>ቀድመው የተመዘገቡ ከሆኑ፦</b>\n`;
+          welcomeMsg += `«📱 ስልክ ቁጥር ያገናኙ» የሚለውን በመጫን ስልክ ቁጥርዎን ያጋሩ።</blockquote>`;
         }
 
         const staffRows = isStaff
@@ -1018,12 +1044,12 @@ const initTelegramBot = async () => {
         };
 
         await safeSendMessage(chatId, welcomeMsg, {
-          parse_mode: 'Markdown',
+          parse_mode: 'HTML',
           reply_markup: getMainReplyKeyboard()
         });
 
-        await safeSendMessage(chatId, '👇 *ፈጣን መዳረሻ (Quick Actions)፦*', {
-          parse_mode: 'Markdown',
+        await safeSendMessage(chatId, '👇 <b>ፈጣን መዳረሻ (Quick Actions)፦</b>', {
+          parse_mode: 'HTML',
           reply_markup: inlineKeyboard
         });
       } catch (err) {
@@ -1119,35 +1145,39 @@ const initTelegramBot = async () => {
           );
         }
 
-        const fullName = [student.firstName, student.middleName, student.lastName].filter(Boolean).join(' ');
-        const shift = student.shift === 'night' ? 'የማታ (Night)' : 'የቀን / ቅዳሜና እሁድ (Weekend)';
-        const track = student.studentType === 'distance' ? 'የርቀት ትምህርት (Distance)' : 'መደበኛ ትምህርት (Regular)';
+        const fullName = escapeTgHtml([student.firstName, student.middleName, student.lastName].filter(Boolean).join(' '));
+        const shift = student.shift === 'night' ? '🌙 የማታ (Night)' : '☀️ የቀን / ቅዳሜና እሁድ';
+        const track = student.studentType === 'distance' ? '🌐 የርቀት ትምህርት' : '🏫 መደበኛ ትምህርት';
         const webAppUrl = getWebAppUrl();
 
-        let msg = `╭──────────────────────────────╮\n`;
-        msg += `   🎓 *የተማሪ ይፋዊ ዲጂታል ማህደር* 🎓\n`;
-        msg += `╰──────────────────────────────╯\n\n`;
-        msg += `👤 *ሙሉ ስም፦* ${fullName}\n`;
+        let msg = `🎓 <b>የተማሪ ይፋዊ ዲጂታል ማህደር</b>\n`;
+        msg += `<i>⛪ ተክለ ሳዊሮስ ሰንበት ትምህርት ቤት</i>\n\n`;
+        msg += `<blockquote>`;
+        msg += `👤 <b>ሙሉ ስም፦</b> ${fullName}\n`;
         if (student.christianName) {
-          msg += `✝️ *የክርስትና ስም፦* ${student.christianName}\n`;
+          msg += `✝️ <b>የክርስትና ስም፦</b> ${escapeTgHtml(student.christianName)}\n`;
         }
-        msg += `🏷️ *መለያ ቁጥር፦* \`${student.studentId || '-'}\`\n`;
-        msg += `📝 *የማመልከቻ ቁጥር፦* \`${student.registrationNumber || '-'}\`\n`;
-        msg += `📚 *ክፍል / ደረጃ፦* ${student.grade || student.batch || '-'}\n`;
-        msg += `🏛️ *የትምህርት ዓይነት፦* ${track}\n`;
-        msg += `⏰ *ፈረቃ፦* ${shift}\n`;
+        msg += `🏷️ <b>መለያ ቁጥር፦</b> <code>${escapeTgHtml(student.studentId || '—')}</code>\n`;
+        if (student.registrationNumber) {
+          msg += `📝 <b>የማመልከቻ ቁጥር፦</b> <code>${escapeTgHtml(student.registrationNumber)}</code>\n`;
+        }
+        msg += `📚 <b>ክፍል፦</b> ${escapeTgHtml(student.grade || student.batch || '—')}\n`;
+        msg += `🏛️ <b>ዘርፍ፦</b> ${track}\n`;
+        msg += `⏰ <b>ፈረቃ፦</b> ${shift}\n`;
         if (student.hasConfessionFather) {
-          msg += `✝️ *የንስሐ አባት፦* ${student.confessionFatherName || '-'}`;
-          if (student.confessionFatherPhone) msg += ` (${student.confessionFatherPhone})`;
+          msg += `✝️ <b>የንስሐ አባት፦</b> ${escapeTgHtml(student.confessionFatherName || '—')}`;
+          if (student.confessionFatherPhone) msg += ` (${escapeTgHtml(student.confessionFatherPhone)})`;
           msg += `\n`;
         }
-        msg += `📞 *ስልክ ቁጥር፦* ${student.studentPhone || student.contactPhone || '-'}\n`;
-        msg += `📍 *አድራሻ፦* ${student.address || student.subcity || '-'}\n`;
-        if (student.teacher) {
-          msg += `👨‍🏫 *ኃላፊ መምህር፦* ${student.teacher.fullName || student.teacher.email || '-'}\n`;
+        msg += `📞 <b>ስልክ፦</b> <code>${escapeTgHtml(student.studentPhone || student.contactPhone || '—')}</code>\n`;
+        if (student.address || student.subcity) {
+          msg += `📍 <b>አድራሻ፦</b> ${escapeTgHtml(student.address || student.subcity)}\n`;
         }
-        msg += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
-        msg += `💡 _ይህንን ዲጂታል QR ባጅ በመጠቀም የትምህርት ቤት አገልግሎቶችንና መታወቂያዎን ማረጋገጥ ይችላሉ።_`;
+        if (student.teacher) {
+          msg += `👨‍🏫 <b>ኃላፊ መምህር፦</b> ${escapeTgHtml(student.teacher.fullName || student.teacher.email || '—')}\n`;
+        }
+        msg = msg.trimEnd() + `</blockquote>\n\n`;
+        msg += `<i>💡 ይህንን QR ባጅ በመጠቀም የሰንበት ት/ቤቱን የዕለት ክትትልና መታወቂያ ማረጋገጥ ይችላሉ።</i>`;
 
         const inlineKeyboard = {
           inline_keyboard: [
@@ -1175,12 +1205,12 @@ const initTelegramBot = async () => {
 
         if (qrBuffer) {
           await safeSendPhoto(chatId, qrBuffer, msg, {
-            parse_mode: 'Markdown',
+            parse_mode: 'HTML',
             reply_markup: inlineKeyboard
           });
         } else {
           await safeSendMessage(chatId, msg, {
-            parse_mode: 'Markdown',
+            parse_mode: 'HTML',
             reply_markup: inlineKeyboard
           });
         }
@@ -1277,52 +1307,55 @@ const initTelegramBot = async () => {
         const hasBothShifts = weekendBucket.tot > 0 && nightBucket.tot > 0;
         const currentIsNight = nightRx.test(String(student.shift || ''));
 
-        let msg = `╭──────────────────────────────╮\n`;
-        msg += `   📅 *የዕለታዊ ክትትል ሁኔታ (Attendance)* 📅\n`;
-        msg += `╰──────────────────────────────╯\n\n`;
-        msg += `👤 *ተማሪ፦* ${fullName}\n`;
-        msg += `🏫 *ክፍል፦* ${student.grade || student.batch || '—'} | 📆 *ጊዜ፦* ${periodLabel}\n`;
-        msg += `📊 *አጠቃላይ ክፍለ-ጊዜያት፦* ${total} ቀናት\n`;
-        msg += `🟢 *በሰዓቱ የተገኙ፦* ${present} ቀናት\n`;
-        if (late > 0) msg += `🟡 *የዘገዩ (Late)፦* ${late} ቀናት\n`;
-        if (excused > 0) msg += `🔵 *በፈቃድ የቀሩ (Excused)፦* ${excused} ቀናት\n`;
-        if (absent > 0) msg += `🔴 *ያልተገኙ (Absent)፦* ${absent} ቀናት\n`;
+        const safeFullName = escapeTgHtml(fullName);
+        const safeGrade = escapeTgHtml(student.grade || student.batch || '—');
+        const safePeriod = escapeTgHtml(periodLabel);
+
+        let msg = `✝️ <b>የዕለታዊ ክትትል ማጠቃለያ</b>\n`;
+        msg += `<i>⛪ ተክለ ሳዊሮስ ሰንበት ትምህርት ቤት</i>\n\n`;
+        msg += `<blockquote>`;
+        msg += `👤 <b>${safeFullName}</b>\n`;
+        msg += `🏫 ${safeGrade}  •  🗓 ${safePeriod}\n\n`;
+        msg += `${buildVisualBar(rate)}\n\n`;
+        msg += `• ክፍለ-ጊዜያት፦ <b>${total}</b>\n`;
+        msg += `• 🟢 የተገኙበት፦ <b>${present + late}</b>${late > 0 ? ` <i>(${late} ዘግይቶ)</i>` : ''}\n`;
+        if (excused > 0) msg += `• 🔵 በፈቃድ፦ <b>${excused}</b>\n`;
+        msg += `• 🔴 የቀሩበት፦ <b>${absent}</b>`;
         if (hasBothShifts) {
           const wkCountable = weekendBucket.att + weekendBucket.abs;
           const ntCountable = nightBucket.att + nightBucket.abs;
           const wkRate = wkCountable > 0 ? Math.round((weekendBucket.att / wkCountable) * 100) : 100;
           const ntRate = ntCountable > 0 ? Math.round((nightBucket.att / ntCountable) * 100) : 100;
-          msg += `\n🔄 *በፈረቃ ዝርዝር (የፈረቃ ቅያሬ)፦*\n`;
-          msg += `• ☀️ የቀን/ቅዳሜና እሁድ${!currentIsNight ? ' (አሁን)' : ' (የቀድሞ)'}፦ *${wkRate}%* (${weekendBucket.att}/${weekendBucket.tot})\n`;
-          msg += `• 🌙 የማታ${currentIsNight ? ' (አሁን)' : ' (የቀድሞ)'}፦ *${ntRate}%* (${nightBucket.att}/${nightBucket.tot})\n`;
+          msg += `\n\n🔄 <b>በፈረቃ ዝርዝር፦</b>\n`;
+          msg += `  ☀️ ቀን${!currentIsNight ? ' (አሁን)' : ' (ቀድሞ)'}፦ <b>${wkRate}%</b> (${weekendBucket.att}/${weekendBucket.tot})\n`;
+          msg += `  🌙 ማታ${currentIsNight ? ' (አሁን)' : ' (ቀድሞ)'}፦ <b>${ntRate}%</b> (${nightBucket.att}/${nightBucket.tot})`;
         }
-        msg += `\n📈 *የተገኝነት ምጣኔ፦* *${rate}%*\n`;
-        msg += `\`${progressBar}\`\n`;
+        msg += `</blockquote>\n\n`;
 
-        if (total > 0 && rate < 75) {
-          msg += `⚠️ _ማሳሰቢያ፦ የተገኝነት ምጣኔዎ ከ75% በታች ነው። እባክዎ ክትትልዎን ያጠናክሩ!_\n`;
-        } else if (total >= 3 && rate >= 90) {
-          msg += `🌟 _እጅግ በጣም ጥሩ ትጋት! እግዚአብሔር ይባርክዎት!_\n`;
+        if (total > 0 && rate >= 85) {
+          msg += `<blockquote>🌟 <b>ድንቅ መንፈሳዊ ትጋት!</b> እግዚአብሔር ጸጋውንና በረከቱን ያብዛልዎት።\n<i>📖 «በቤትህ የሚኖሩ ሁሉ ምስጉኖች ናቸው።» — መዝ 84፥4</i></blockquote>\n\n`;
+        } else if (total > 0 && rate >= 70) {
+          msg += `<blockquote>💛 <b>መልካም ጉዞ!</b> ትንሽ ተጨማሪ ትጋት የላቀ መንፈሳዊ ፍሬ ያፈራል።\n<i>📖 «መልካምንም ለማድረግ አንታክት።» — ገላ 6፥9</i></blockquote>\n\n`;
+        } else if (total > 0) {
+          msg += `<blockquote>🕊️ <b>በጉባኤያችን ናፍቀንዎታል!</b> በቀጣዮቹ ክፍለ-ጊዜያት አብረን እንድንማርና እንድንባረክ በፍቅር እንጋብዝዎታለን።\n<i>📖 «ወደ እግዚአብሔር ቤት እንሂድ ባሉኝ ጊዜ ደስ አለኝ።» — መዝ 122፥1</i></blockquote>\n\n`;
         }
-
-        msg += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
 
         const showCount = mode === 'recent15' ? 15 : 6;
         if (logs.length > 0) {
           const shown = Math.min(showCount, logs.length);
-          msg += `📋 *የቅርብ ጊዜ ${shown} መዝገቦች (ከጠቅላላ ${logs.length})፦*\n`;
+          msg += `📋 <b>የቅርብ ጊዜ ${shown} መዝገቦች</b> <i>(ከጠቅላላ ${logs.length})</i>\n`;
           logs.slice(0, showCount).forEach((l) => {
             const statusIcon = getStatusBadgeAmharic(l.status);
-            const title = l.sessionId?.title || l.session || l.course?.name || l.courseName || 'መደበኛ ትምህርት';
-            const reasonSuffix = l.excuseReason ? ` _(${l.excuseReason})_` : '';
-            msg += `• ${formatEthiopianDate(l.date)} — *${title}* [${statusIcon}]${reasonSuffix}\n`;
+            const title = escapeTgHtml(l.sessionId?.title || l.session || l.course?.name || l.courseName || 'መደበኛ ትምህርት');
+            const reasonSuffix = l.excuseReason ? ` <i>(${escapeTgHtml(l.excuseReason)})</i>` : '';
+            msg += `• <code>${escapeTgHtml(formatEthiopianDate(l.date))}</code> — ${title} • ${statusIcon}${reasonSuffix}\n`;
           });
         } else {
-          msg += `💡 _በዚህ ጊዜ ውስጥ የተመዘገበ የዕለታዊ ክትትል መረጃ የለም።_\n`;
+          msg += `<i>💡 በዚህ ጊዜ ውስጥ የተመዘገበ የዕለታዊ ክትትል መረጃ የለም።</i>\n`;
         }
 
         await safeSendMessage(chatId, msg, {
-          parse_mode: 'Markdown',
+          parse_mode: 'HTML',
           reply_markup: {
             inline_keyboard: [
               [
@@ -3721,18 +3754,24 @@ const recordAttendanceFromQr = async ({
 
     // Send instant Telegram notification to the student if they have telegramChatId
     if (student.telegramChatId && botInstance) {
-      const fullName = [student.firstName, student.middleName, student.lastName].filter(Boolean).join(' ').trim();
+      const fullName = escapeTgHtml([student.firstName, student.middleName, student.lastName].filter(Boolean).join(' ').trim());
       const statusBadge = getStatusBadgeAmharic(normalizedStatus);
-      const sessionTitle = targetSession?.title || sessionLabel || 'መደበኛ ትምህርት';
-      const studentMsg = `🕊️ *የሰንበት ት/ቤት የዕለት ክትትልዎ ተመዝግቧል!*\n\n` +
-        `👤 *ተማሪ፦* ${fullName}\n` +
-        `📅 *ቀን፦* ${formatEthiopianDate(new Date())}\n` +
-        `🏫 *ክፍለ-ጊዜ፦* ${sessionTitle}\n` +
-        `⚡ *ሁኔታ፦* *${statusBadge} (${normalizedStatus})*\n` +
-        `👨‍🏫 *የመዘገበው መምህር፦* ${teacherName}\n` +
-        `📈 *የአጠቃላይ ተገኝነት ምጣኔ፦* *${attendanceRate}%*`;
+      const sessionTitle = escapeTgHtml(targetSession?.title || sessionLabel || 'መደበኛ ትምህርት');
+      const safeTeacher = escapeTgHtml(teacherName);
+      const studentMsg =
+        `✝️ <b>ሰላመ እግዚአብሔር ከእርስዎ ጋር ይሁን!</b>\n` +
+        `🕊️ <i>የዕለቱ የሰንበት ት/ቤት ክትትልዎ ተመዝግቧል</i>\n\n` +
+        `<blockquote>` +
+        `👤 <b>ተማሪ፦</b> ${fullName}\n` +
+        `📅 <b>ቀን፦</b> ${escapeTgHtml(formatEthiopianDate(new Date()))}\n` +
+        `🏫 <b>ክፍለ-ጊዜ፦</b> ${sessionTitle}\n` +
+        `⚡ <b>ሁኔታ፦</b> <b>${statusBadge}</b>\n` +
+        `👨‍🏫 <b>መምህር፦</b> ${safeTeacher}\n\n` +
+        `📈 አጠቃላይ ምጣኔ፦ ${buildVisualBar(attendanceRate)}` +
+        `</blockquote>\n\n` +
+        `🙏 <i>እግዚአብሔር ትምህርትዎንና ጉዞዎን ይባርክ!</i>`;
 
-      safeSendMessage(student.telegramChatId, studentMsg, { parse_mode: 'Markdown' }).catch(() => {});
+      safeSendMessage(student.telegramChatId, studentMsg, { parse_mode: 'HTML' }).catch(() => {});
     }
 
     return {
