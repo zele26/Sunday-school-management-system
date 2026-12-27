@@ -231,6 +231,7 @@ router.get('/overview', async (req, res) => {
     let absent = 0;
 
     const gradeMap = new Map();
+    const gradeShiftMap = new Map();
     const dailyMap = new Map();
     const studentMap = new Map();
     const shiftStats = {
@@ -275,6 +276,19 @@ router.get('/overview', async (req, res) => {
       else if (st === 'Late') gEntry.late++;
       else if (st === 'Excused') gEntry.excused++;
       else if (st === 'Absent') gEntry.absent++;
+
+      // By Grade + Shift
+      const gsShift = rType === 'distance' ? 'distance' : (/night|ማታ/i.test(rShift) ? 'night' : 'weekend');
+      const gsKey = `${gKey}__${gsShift}`;
+      if (!gradeShiftMap.has(gsKey)) {
+        gradeShiftMap.set(gsKey, { grade: gKey, shift: gsShift, total: 0, present: 0, late: 0, excused: 0, absent: 0 });
+      }
+      const gsEntry = gradeShiftMap.get(gsKey);
+      gsEntry.total++;
+      if (st === 'Present') gsEntry.present++;
+      else if (st === 'Late') gsEntry.late++;
+      else if (st === 'Excused') gsEntry.excused++;
+      else if (st === 'Absent') gsEntry.absent++;
 
       // By Date (Daily Trend in Ethiopian local date)
       if (r.date) {
@@ -339,6 +353,22 @@ router.get('/overview', async (req, res) => {
         };
       })
       .sort((a, b) => a.grade.localeCompare(b.grade, undefined, { numeric: true }));
+
+    const shiftOrder = { weekend: 0, night: 1, distance: 2 };
+    const byGradeShift = Array.from(gradeShiftMap.values())
+      .map((gs) => {
+        const gsCountable = gs.present + gs.late + gs.absent;
+        return {
+          ...gs,
+          attended: gs.present + gs.late,
+          rate: gsCountable > 0 ? Math.round(((gs.present + gs.late) / gsCountable) * 100) : (gs.total > 0 ? 100 : 0),
+        };
+      })
+      .sort((a, b) => {
+        const gradeCmp = a.grade.localeCompare(b.grade, undefined, { numeric: true });
+        if (gradeCmp !== 0) return gradeCmp;
+        return (shiftOrder[a.shift] ?? 9) - (shiftOrder[b.shift] ?? 9);
+      });
 
     const dailyTrend = Array.from(dailyMap.values())
       .sort((a, b) => a.date.localeCompare(b.date))
@@ -424,6 +454,7 @@ router.get('/overview', async (req, res) => {
         distance: formatShiftStat(shiftStats.distance),
       },
       byGrade,
+      byGradeShift,
       dailyTrend,
       atRiskStudents,
     });

@@ -282,7 +282,11 @@ const generateCSV = (data, reportType) => {
     }
 
     case 'overview': {
-      const { summary = {}, byGrade = [], atRiskStudents = [], filters = {} } = data;
+      const { summary = {}, byGrade = [], byGradeShift = [], atRiskStudents = [], filters = {} } = data;
+      const formatShiftCsv = (sh, stType) => {
+        if (String(stType || '').toLowerCase() === 'distance' || sh === 'distance') return 'የርቀት';
+        return /night|ማታ/i.test(String(sh || '')) ? 'የማታ' : 'የቀን / ቅዳሜና እሁድ';
+      };
       const dateText = filters.startDate && filters.endDate ? `${filters.startDate} እስከ ${filters.endDate}` : 'አጠቃላይ (All-Time)';
       const rows = [
         ...churchHeader,
@@ -292,12 +296,13 @@ const generateCSV = (data, reportType) => {
         `"በሰዓቱ:",${summary.present ?? 0},"የዘገዩ:",${summary.late ?? 0},"በፈቃድ:",${summary.excused ?? 0},"ያልተገኙ:",${summary.absent ?? 0}`,
         `"ዝቅተኛ መገኘት ያላቸው:",${summary.atRiskCount ?? atRiskStudents.length}`,
         '""',
-        '"=== በክፍል ደረጃ ማጠቃለያ (BY GRADE) ==="',
-        '"ክፍል","ጠቅላላ","በሰዓቱ","የዘገዩ","በፈቃድ","ያልተገኙ","የመገኘት ምጣኔ %"'
+        '"=== በክፍል እና በፈረቃ ማጠቃለያ (BY GRADE & SHIFT) ==="',
+        '"ክፍል","ፈረቃ","ጠቅላላ","በሰዓቱ","የዘገዩ","በፈቃድ","ያልተገኙ","የመገኘት ምጣኔ %"'
       ];
-      byGrade.forEach((g) => {
+      (byGradeShift.length > 0 ? byGradeShift : byGrade).forEach((g) => {
         rows.push([
           escapeCSV(formatGradeAmharic(g.grade)),
+          escapeCSV(g.shift ? formatShiftCsv(g.shift) : 'ሁሉም'),
           g.total || 0,
           g.present || 0,
           g.late || 0,
@@ -308,13 +313,14 @@ const generateCSV = (data, reportType) => {
       });
       rows.push('""');
       rows.push(`"=== ክትትል የሚያስፈልጋቸው ተማሪዎች (<${filters.threshold || 75}%) ==="`);
-      rows.push('"ተ.ቁ","መለያ ቁጥር","ሙሉ ስም","ክፍል","ስልክ","በሰዓቱ","የዘገዩ","በፈቃድ","ያልተገኙ","ጠቅላላ","የመገኘት ምጣኔ %"');
+      rows.push('"ተ.ቁ","መለያ ቁጥር","ሙሉ ስም","ክፍል","ፈረቃ","ስልክ","በሰዓቱ","የዘገዩ","በፈቃድ","ያልተገኙ","ጠቅላላ","የመገኘት ምጣኔ %"');
       atRiskStudents.forEach((s, idx) => {
         rows.push([
           idx + 1,
           escapeCSV(s.studentCustomId || '—'),
           escapeCSV(s.studentName || '—'),
           escapeCSV(formatGradeAmharic(s.grade)),
+          escapeCSV(formatShiftCsv(s.shift, s.studentType)),
           escapeCSV(s.phone || '—'),
           s.present || 0,
           s.late || 0,
@@ -1457,7 +1463,16 @@ const ReportsManagement = () => {
   // ─── Overview & At-Risk Report View ──────────────────────────────
   const renderOverviewReport = () => {
     if (!data) return null;
-    const { summary = {}, byGrade = [], dailyTrend = [], atRiskStudents = [], filters = {} } = data;
+    const { summary = {}, byGrade = [], byGradeShift = [], atRiskStudents = [], filters = {} } = data;
+    const formatShiftLabel = (sh, stType) => {
+      if (String(stType || '').toLowerCase() === 'distance' || sh === 'distance') {
+        return { text: '🌐 የርቀት', cls: 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800' };
+      }
+      if (/night|ማታ/i.test(String(sh || ''))) {
+        return { text: '🌙 ማታ', cls: 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700' };
+      }
+      return { text: '☀️ ቀን', cls: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800' };
+    };
     const activeAtRiskCount = atRiskStudents.filter((s) => (s.attended || 0) > 0).length;
     const neverAttendedAtRiskCount = atRiskStudents.filter((s) => (s.attended || 0) === 0).length;
     const q = tableSearch.trim().toLowerCase();
@@ -1465,7 +1480,8 @@ const ReportsManagement = () => {
       if (riskSegment === 'active' && (s.attended || 0) === 0) return false;
       if (riskSegment === 'never' && (s.attended || 0) > 0) return false;
       if (!q) return true;
-      return `${s.studentName || ''} ${s.studentCustomId || ''} ${s.grade || ''} ${s.phone || ''}`.toLowerCase().includes(q);
+      const shiftWord = formatShiftLabel(s.shift, s.studentType).text;
+      return `${s.studentName || ''} ${s.studentCustomId || ''} ${s.grade || ''} ${shiftWord} ${s.shift || ''} ${s.phone || ''}`.toLowerCase().includes(q);
     });
 
     return (
@@ -1518,32 +1534,40 @@ const ReportsManagement = () => {
           </Card>
         </div>
 
-        {/* Daily Trend + Grade Breakdown */}
+        {/* Grade+Shift Breakdown + Overall Grade Breakdown */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <Card className="p-5 space-y-4">
             <h4 className="font-bold text-sm text-main flex items-center gap-2">
-              <BarChart3 className="w-4 h-4 text-brand-primary" /> የዕለታዊ ተገኝነት ሂደት (Daily Trend)
+              <BarChart3 className="w-4 h-4 text-brand-primary" /> በክፍል እና በፈረቃ ንጽጽር (By Grade &amp; Shift)
             </h4>
-            {dailyTrend.length === 0 ? (
+            {byGradeShift.length === 0 ? (
               <p className="text-xs text-muted py-6 text-center">በዚህ ጊዜ ውስጥ የተመዘገበ መረጃ የለም።</p>
             ) : (
               <div className="space-y-2.5">
-                {dailyTrend.map((d) => (
-                  <div key={d.date} className="space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-main">{formatEthiopianDate(d.date)} <span className="text-[10px] text-muted">({d.date})</span></span>
-                      <span className="font-bold text-main">
-                        {d.rate}% <span className="text-[10px] text-muted font-normal">(✅{d.attended} • ❌{d.absent}{d.excused ? ` • 🔵${d.excused}` : ''})</span>
-                      </span>
+                {byGradeShift.map((gs) => {
+                  const badge = formatShiftLabel(gs.shift);
+                  return (
+                    <div key={`${gs.grade}_${gs.shift}`} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs gap-2">
+                        <span className="font-semibold text-main inline-flex items-center gap-1.5">
+                          <span>{formatGradeAmharic(gs.grade)}</span>
+                          <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold border ${badge.cls}`}>
+                            {badge.text}
+                          </span>
+                        </span>
+                        <span className="font-bold text-main shrink-0">
+                          {gs.rate}% <span className="text-[10px] text-muted font-normal">(✅{gs.attended} • 🟡{gs.late} • ❌{gs.absent})</span>
+                        </span>
+                      </div>
+                      <div className="w-full h-2.5 bg-surface-page rounded-full overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${gs.rate >= 75 ? 'bg-emerald-500' : gs.rate >= 50 ? 'bg-amber-500' : 'bg-rose-500'}`}
+                          style={{ width: `${Math.min(100, gs.rate)}%` }}
+                        />
+                      </div>
                     </div>
-                    <div className="w-full h-2.5 bg-surface-page rounded-full overflow-hidden">
-                      <div
-                        className={`h-full rounded-full ${d.rate >= 75 ? 'bg-emerald-500' : d.rate >= 50 ? 'bg-amber-500' : 'bg-rose-500'}`}
-                        style={{ width: `${Math.min(100, d.rate)}%` }}
-                      />
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </Card>
@@ -1640,6 +1664,7 @@ const ReportsManagement = () => {
                   <th className="py-3 px-3">መለያ ቁጥር</th>
                   <th className="py-3 px-3">የተማሪ ስም</th>
                   <th className="py-3 px-3">ክፍል</th>
+                  <th className="py-3 px-3">ፈረቃ</th>
                   <th className="py-3 px-3">ስልክ</th>
                   <th className="py-3 px-3 text-center">የተገኘ</th>
                   <th className="py-3 px-3 text-center">በፈቃድ</th>
@@ -1651,17 +1676,24 @@ const ReportsManagement = () => {
               <tbody className="divide-y divide-subtle">
                 {filteredRisk.length === 0 ? (
                   <tr>
-                    <td colSpan="10" className="py-6 text-center text-xs text-muted">
+                    <td colSpan="11" className="py-6 text-center text-xs text-muted">
                       🎉 በተመረጠው መለኪያ (&lt;{filters.threshold || 75}%) ዝቅተኛ ተገኝነት ያለው ተማሪ አልተገኘም።
                     </td>
                   </tr>
                 ) : (
-                  filteredRisk.map((s, idx) => (
+                  filteredRisk.map((s, idx) => {
+                    const shiftBadge = formatShiftLabel(s.shift, s.studentType);
+                    return (
                     <tr key={s.studentId || idx} className="hover:bg-surface-page/50">
                       <td className="py-2.5 px-3 text-xs">{idx + 1}</td>
                       <td className="py-2.5 px-3 font-mono text-xs font-bold text-brand-primary">{s.studentCustomId || '—'}</td>
                       <td className="py-2.5 px-3 font-semibold text-main">{s.studentName}</td>
                       <td className="py-2.5 px-3 text-xs">{formatGradeAmharic(s.grade)}</td>
+                      <td className="py-2.5 px-3 text-xs">
+                        <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold border whitespace-nowrap ${shiftBadge.cls}`}>
+                          {shiftBadge.text}
+                        </span>
+                      </td>
                       <td className="py-2.5 px-3 font-mono text-xs">{s.phone || '—'}</td>
                       <td className="py-2.5 px-3 text-center font-bold text-emerald-600">{s.attended}</td>
                       <td className="py-2.5 px-3 text-center text-blue-600">{s.excused}</td>
@@ -1671,7 +1703,8 @@ const ReportsManagement = () => {
                         <Badge variant="danger">{s.rate}%</Badge>
                       </td>
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>
