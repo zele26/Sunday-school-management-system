@@ -9,6 +9,7 @@ router.use(protect);
 
 // ---------- Teacher & Admin Routes ----------
 router.get('/my', authorize('teacher', 'admin', 'superadmin', 'department_admin'), resourceController.getMyResources);
+router.post('/bulk', authorize('teacher', 'admin', 'superadmin', 'department_admin'), resourceController.bulkCreateResources);
 router.post('/', authorize('teacher', 'admin', 'superadmin', 'department_admin'), resourceController.createResource);
 router.put('/:id', authorize('teacher', 'admin', 'superadmin', 'department_admin'), resourceController.updateResource);
 router.delete('/:id', authorize('teacher', 'admin', 'superadmin', 'department_admin'), resourceController.deleteResource);

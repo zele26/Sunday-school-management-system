@@ -263,6 +263,205 @@ exports.createResource = async (req, res) => {
   }
 };
 
+// ---------- Teacher / Admin: Bulk Create Resources (with 1 clean summary Telegram message) ----------
+exports.bulkCreateResources = async (req, res) => {
+  try {
+    const {
+      audience = 'Grade',
+      targetGrade = '',
+      targetGrades = [],
+      targetShift = 'all',
+      course = null,
+      notifyTelegram = false,
+      items = [],
+    } = req.body;
+
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ message: 'እባክዎ ቢያንስ አንድ ግብአት ያክሉ (At least one item is required)' });
+    }
+    if (items.length > 30) {
+      return res.status(400).json({ message: 'በአንድ ጊዜ እስከ 30 ግብአቶች ብቻ መጫን ይቻላል (Maximum 30 items per batch)' });
+    }
+
+    const adminPrivileged = isAdminRole(req.user);
+
+    const rawGrades = Array.isArray(targetGrades) && targetGrades.length > 0
+      ? targetGrades
+      : targetGrade
+      ? [targetGrade]
+      : [];
+    const normalizedGrades = Array.from(new Set(rawGrades.map(normalizeGradeValue).filter(Boolean)));
+
+    if (audience === 'Course' && !course) {
+      return res.status(400).json({ message: 'እባክዎ ኮርስ ይምረጡ (Course is required)' });
+    }
+    if (audience === 'Grade' && normalizedGrades.length === 0) {
+      return res.status(400).json({ message: 'እባክዎ ቢያንስ አንድ የክፍል ደረጃ ይምረጡ (Target grade is required)' });
+    }
+
+    // Teacher ownership check when attaching to a course
+    let courseDoc = null;
+    if (audience === 'Course' && course) {
+      courseDoc = await Course.findById(course).select('name grade teacher instructors').lean();
+      if (!courseDoc) {
+        return res.status(404).json({ message: 'የተመረጠው ኮርስ አልተገኘም (Course not found)' });
+      }
+      if (req.user.role === 'teacher') {
+        const teacherDoc = await Teacher.findOne({ userId: req.user._id }).select('_id');
+        const teacherIds = [String(req.user._id)];
+        if (teacherDoc) teacherIds.push(String(teacherDoc._id));
+        const ownsCourse =
+          teacherIds.includes(String(courseDoc.teacher || '')) ||
+          (Array.isArray(courseDoc.instructors) &&
+            courseDoc.instructors.some((id) => teacherIds.includes(String(id))));
+        if (!ownsCourse) {
+          return res.status(403).json({ message: 'You can only add resources to your courses' });
+        }
+      }
+    }
+
+    const resolvedShift = ['all', 'weekend', 'night', 'distance'].includes(String(targetShift).toLowerCase())
+      ? String(targetShift).toLowerCase()
+      : 'all';
+
+    const validTypes = new Set(['PDF', 'Video', 'YouTube', 'Audio', 'Link', 'Book', 'Image', 'Document', 'Other']);
+    const docsToCreate = [];
+
+    for (const raw of items) {
+      const title = String(raw?.title || '').trim();
+      const fileUrl = String(raw?.fileUrl || '').trim();
+      const externalLink = String(raw?.externalLink || '').trim();
+      if (!title || (!fileUrl && !externalLink)) continue;
+
+      const resourceType = validTypes.has(raw.resourceType) ? raw.resourceType : 'PDF';
+      docsToCreate.push({
+        title,
+        description: String(raw?.description || '').trim(),
+        course: audience === 'Course' ? course : null,
+        resourceType,
+        audience,
+        targetGrade: audience === 'Grade' ? normalizedGrades[0] : '',
+        targetGrades: audience === 'Grade' ? normalizedGrades : [],
+        targetShift: resolvedShift,
+        grade: audience === 'Grade' ? normalizedGrades[0] : undefined,
+        fileUrl,
+        fileName: String(raw?.fileName || '').trim(),
+        externalLink,
+        uploadedBy: req.user._id,
+        status: adminPrivileged ? 'Approved' : 'Pending',
+        approvedBy: adminPrivileged ? req.user._id : undefined,
+        approvedAt: adminPrivileged ? new Date() : undefined,
+      });
+    }
+
+    if (docsToCreate.length === 0) {
+      return res.status(400).json({ message: 'ትክክለኛ ርዕስና ፋይል/ሊንክ ያለው ግብአት አልተገኘም።' });
+    }
+
+    const created = await Resource.insertMany(docsToCreate);
+
+    // Send ONE clean summary Telegram notification instead of N separate messages
+    let totalSentGroups = 0;
+    if (notifyTelegram && adminPrivileged && created.length > 0) {
+      try {
+        const { sendMessageToGroups } = require('../../services/telegramBotService');
+        const audienceText =
+          audience === 'All'
+            ? 'ሁሉም ክፍሎች (All Grades)'
+            : audience === 'Course'
+            ? `${courseDoc?.name || 'ኮርስ'}${courseDoc?.grade ? ` (${formatGradeAm(courseDoc.grade)})` : ''}`
+            : normalizedGrades.map(formatGradeAm).join('፣ ');
+
+        const shiftText =
+          resolvedShift === 'night'
+            ? ' • 🌙 የማታ ፈረቃ'
+            : resolvedShift === 'weekend'
+            ? ' • ☀️ የቀን ፈረቃ'
+            : resolvedShift === 'distance'
+            ? ' • 🌐 የርቀት'
+            : '';
+
+        const listLines = created.slice(0, 15).map((r, i) => {
+          const icon = RESOURCE_TYPE_ICON[r.resourceType] || '📄';
+          return `${i + 1}. ${icon} <b>${escapeTgHtml(r.title)}</b>`;
+        });
+        if (created.length > 15) {
+          listLines.push(`<i>...እና ሌሎች ${created.length - 15} ግብአቶች</i>`);
+        }
+
+        const portalBase = String(process.env.FRONTEND_URL || process.env.WEB_APP_URL || 'https://teklesawiros.org').replace(/\/+$/, '');
+        const resourcesLink = `${portalBase}/dashboard/resources`;
+
+        const messageText = [
+          `✝️ <b>${created.length} አዳዲስ የመማሪያ ግብአቶች ተለቀዋል!</b>`,
+          `<i>⛪ ተክለ ሳዊሮስ ሰንበት ትምህርት ቤት</i>`,
+          '',
+          `🏫 <b>ክፍል፦</b> ${escapeTgHtml(audienceText)}${shiftText}`,
+          '',
+          `<blockquote>${listLines.join('\n')}</blockquote>`,
+          '',
+          `👉 <a href="${escapeTgHtml(resourcesLink)}">ሁሉንም በተማሪ ዳሽቦርድ «ማቴሪያሎች» ውስጥ ይመልከቱ</a>`,
+        ].join('\n');
+
+        const tgShift = resolvedShift !== 'all' ? resolvedShift : null;
+        if (audience === 'Grade' && normalizedGrades.length > 0) {
+          for (const g of normalizedGrades) {
+            const resTg = await sendMessageToGroups({
+              messageText,
+              targetGrade: g,
+              targetShift: tgShift,
+              sendToGroups: true,
+              sendToDirectStudents: false,
+              parseMode: 'HTML',
+            }).catch(() => ({ sentGroups: 0 }));
+            totalSentGroups += resTg?.sentGroups || 0;
+          }
+        } else if (audience === 'Course' && courseDoc?.grade) {
+          const resTg = await sendMessageToGroups({
+            messageText,
+            targetGrade: courseDoc.grade,
+            targetShift: tgShift,
+            sendToGroups: true,
+            sendToDirectStudents: false,
+            parseMode: 'HTML',
+          }).catch(() => ({ sentGroups: 0 }));
+          totalSentGroups += resTg?.sentGroups || 0;
+        } else if (audience === 'All') {
+          const resTg = await sendMessageToGroups({
+            messageText,
+            targetGrade: null,
+            targetShift: tgShift,
+            sendToGroups: true,
+            sendToDirectStudents: false,
+            parseMode: 'HTML',
+          }).catch(() => ({ sentGroups: 0 }));
+          totalSentGroups += resTg?.sentGroups || 0;
+        }
+
+        if (totalSentGroups > 0) {
+          await Resource.updateMany(
+            { _id: { $in: created.map((c) => c._id) } },
+            { $set: { notifiedTelegram: true } }
+          ).catch(() => {});
+        }
+      } catch (tgErr) {
+        console.warn('bulkCreateResources Telegram notify error:', tgErr.message);
+      }
+    }
+
+    res.status(201).json({
+      success: true,
+      count: created.length,
+      telegramSentGroups: totalSentGroups,
+      message: `${created.length} ግብአቶች በተሳካ ሁኔታ ተለቀዋል!${totalSentGroups > 0 ? ` (${totalSentGroups} የቴሌግራም ግሩፕ ተልኳል)` : ''}`,
+      resources: created,
+    });
+  } catch (err) {
+    console.error('bulkCreateResources error:', err);
+    res.status(500).json({ message: err.message });
+  }
+};
+
 // ---------- Teacher: Get My Resources ----------
 exports.getMyResources = async (req, res) => {
   try {
