@@ -164,7 +164,7 @@ const AdminLayout = ({ children, onLogout }) => {
 
       {/* Sidebar Navigation */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-72 bg-gradient-to-b from-[#124796] via-[#0e3b7d] to-[#08224d] text-white border-r border-blue-900/40 flex flex-col transform transition-transform duration-300 ease-in-out lg:translate-x-0 shadow-lg ${
+        className={`fixed inset-y-0 left-0 z-50 w-72 bg-gradient-to-b from-[#124796] via-[#0e3b7d] to-[#08224d] text-white border-r border-blue-900/40 flex flex-col transform transition-transform duration-300 ease-in-out lg:translate-x-0 shadow-lg print:hidden ${
           isMobileSidebarOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full'
         }`}
       >
@@ -288,9 +288,9 @@ const AdminLayout = ({ children, onLogout }) => {
       </aside>
 
       {/* Main Content Wrapper */}
-      <div className="flex-1 flex flex-col min-w-0 lg:pl-72 transition-all duration-300">
+      <div className="flex-1 flex flex-col min-w-0 lg:pl-72 print:pl-0 transition-all duration-300">
         {/* Top Header */}
-        <header className="sticky top-0 z-30 h-16 bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl border-b border-slate-200/80 dark:border-slate-800 px-4 sm:px-6 flex items-center justify-between transition-colors">
+        <header className="sticky top-0 z-30 h-16 bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl border-b border-slate-200/80 dark:border-slate-800 px-4 sm:px-6 flex items-center justify-between transition-colors print:hidden">
           <div className="flex items-center gap-3">
             <button
               onClick={() => setIsMobileSidebarOpen(true)}
@@ -353,7 +353,7 @@ const AdminLayout = ({ children, onLogout }) => {
         </header>
 
         {/* Dynamic Page Content Area */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 w-full max-w-7xl mx-auto overflow-x-hidden">
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 w-full max-w-7xl mx-auto overflow-x-hidden print:p-0 print:max-w-none print:overflow-visible">
           <ErrorBoundary >
             {children || <Outlet />}
           </ErrorBoundary>

@@ -720,8 +720,708 @@ const ReportsManagement = () => {
     }
   };
 
+  const escapeHtml = (val) =>
+    String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+  const formatShiftPlain = (sh, stType) => {
+    if (String(stType || '').toLowerCase() === 'distance' || sh === 'distance') return 'የርቀት';
+    if (/night|ማታ/i.test(String(sh || ''))) return 'ማታ';
+    return 'ቀን';
+  };
+
+  const buildPrintableReportHtml = () => {
+    if (!data) return '';
+    const todayEth = formatEthiopianDate(new Date());
+    const fileTitle = `Tekle-Sawiros-${reportType}-report-${getEthiopianLocalDateString()}`;
+    const q = tableSearch.trim().toLowerCase();
+
+    const rateBadgeHtml = (rate) => {
+      const r = Number(rate) || 0;
+      const cls = r >= 75 ? 'badge-ok' : r >= 50 ? 'badge-warn' : 'badge-bad';
+      return `<span class="badge ${cls}">${r}%</span>`;
+    };
+
+    const statusLabelHtml = (status) => {
+      if (status === 'Late') return '<span class="badge badge-warn">የዘገየ</span>';
+      if (status === 'Excused') return '<span class="badge badge-info">በፈቃድ</span>';
+      if (status === 'Absent') return '<span class="badge badge-bad">ቀሪ</span>';
+      return '<span class="badge badge-ok">ተገኝቷል</span>';
+    };
+
+    let docTitle = 'የመገኘት ሪፖርት';
+    let docSubtitle = '';
+    let bodyHtml = '';
+
+    if (reportType === 'overview') {
+      const { summary = {}, byGradeShift = [], atRiskStudents = [], filters = {} } = data;
+      const thresholdVal = filters.threshold || 75;
+      const segmentLabel =
+        riskSegment === 'active'
+          ? 'ንቁ ተማሪዎች ብቻ'
+          : riskSegment === 'never'
+          ? 'ያልጀመሩ (0%) ብቻ'
+          : 'ሁሉም ዝቅተኛ ተገኝነት';
+
+      const filteredRisk = atRiskStudents.filter((s) => {
+        if (riskSegment === 'active' && (s.attended || 0) === 0) return false;
+        if (riskSegment === 'never' && (s.attended || 0) > 0) return false;
+        if (!q) return true;
+        const shiftWord = formatShiftPlain(s.shift, s.studentType);
+        return `${s.studentName || ''} ${s.studentCustomId || ''} ${s.grade || ''} ${shiftWord} ${s.shift || ''} ${s.phone || ''}`
+          .toLowerCase()
+          .includes(q);
+      });
+
+      docTitle = 'አጠቃላይ የሰንበት ት/ቤት የተገኝነት እና ዝቅተኛ መገኘት ሪፖርት';
+      docSubtitle = `የቀን ክልል: ${filters.startDate || 'ሁሉም'} — ${filters.endDate || 'ዛሬ'} | መለኪያ: <${thresholdVal}% | ማጣሪያ: ${segmentLabel}`;
+
+      const kpiStrip = `
+        <div class="kpi-grid kpi-4">
+          <div class="kpi-box">
+            <div class="kpi-label">አጠቃላይ ተገኝነት</div>
+            <div class="kpi-val text-brand">${summary.attendanceRate ?? 0}%</div>
+            ${
+              summary.activeTrackedStudents > 0 && summary.neverAttendedCount > 0
+                ? `<div class="kpi-sub text-ok">ንቁ ተማሪዎች (${summary.activeTrackedStudents}): ${summary.activeAttendanceRate ?? 0}%</div>`
+                : `<div class="kpi-sub">${summary.totalSessions ?? 0} ክፍለ-ጊዜያት</div>`
+            }
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">የተከታተሉ ተማሪዎች</div>
+            <div class="kpi-val">${summary.trackedStudents ?? 0}</div>
+            <div class="kpi-sub">ንቁ: ${summary.activeTrackedStudents ?? 0} • 0%: ${summary.neverAttendedCount ?? 0}</div>
+          </div>
+          <div class="kpi-box kpi-danger">
+            <div class="kpi-label">ዝቅተኛ (&lt;${thresholdVal}%)</div>
+            <div class="kpi-val text-bad">${summary.atRiskCount ?? atRiskStudents.length}</div>
+            <div class="kpi-sub">ያልጀመሩ (0%): ${summary.neverAttendedCount ?? 0}</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">ጥሩ ተገኝነት (≥90%)</div>
+            <div class="kpi-val text-ok">${summary.excellentCount ?? 0}</div>
+            <div class="kpi-sub">በሰዓቱ ምጣኔ: ${summary.onTimeRate ?? 0}%</div>
+          </div>
+        </div>`;
+
+      const gradeShiftSummaryHtml =
+        byGradeShift.length > 0
+          ? `
+            <div class="section-title">በክፍል እና በፈረቃ ማጠቃለያ (By Grade &amp; Shift)</div>
+            <div class="compact-grid">
+              ${byGradeShift
+                .map(
+                  (gs) => `
+                <div class="compact-item">
+                  <span><strong>${escapeHtml(formatGradeAmharic(gs.grade))}</strong> <span class="shift-pill">${escapeHtml(formatShiftPlain(gs.shift))}</span></span>
+                  <span>${rateBadgeHtml(gs.rate)}</span>
+                </div>`
+                )
+                .join('')}
+            </div>`
+          : '';
+
+      const rowsHtml =
+        filteredRisk.length === 0
+          ? `<tr><td colspan="10" class="empty-cell">በተመረጠው መለኪያ (&lt;${thresholdVal}%) ዝቅተኛ ተገኝነት ያለው ተማሪ አልተገኘም።</td></tr>`
+          : filteredRisk
+              .map(
+                (s, idx) => `
+              <tr>
+                <td class="c">${idx + 1}</td>
+                <td class="mono">${escapeHtml(s.studentCustomId || '—')}</td>
+                <td class="bold">${escapeHtml(s.studentName)}</td>
+                <td>${escapeHtml(formatGradeAmharic(s.grade))}</td>
+                <td class="c">${escapeHtml(formatShiftPlain(s.shift, s.studentType))}</td>
+                <td class="mono">${escapeHtml(s.phone || '—')}</td>
+                <td class="c text-ok bold">${s.attended ?? 0}</td>
+                <td class="c text-bad bold">${s.absent ?? 0}</td>
+                <td class="c">${s.total ?? 0}</td>
+                <td class="c">${rateBadgeHtml(s.rate)}</td>
+              </tr>`
+              )
+              .join('');
+
+      bodyHtml = `
+        ${kpiStrip}
+        ${gradeShiftSummaryHtml}
+        <div class="section-title">ቅድሚያ ክትትል የሚያስፈልጋቸው ተማሪዎች (&lt;${thresholdVal}%) — ${filteredRisk.length} ተማሪዎች</div>
+        <table>
+          <thead>
+            <tr>
+              <th class="c" style="width:32px">ተ.ቁ</th>
+              <th style="width:92px">መለያ ቁጥር</th>
+              <th>የተማሪ ስም</th>
+              <th style="width:66px">ክፍል</th>
+              <th class="c" style="width:46px">ፈረቃ</th>
+              <th style="width:84px">ስልክ</th>
+              <th class="c" style="width:44px">የተገኘ</th>
+              <th class="c" style="width:44px">የቀረ</th>
+              <th class="c" style="width:46px">ጠቅላላ</th>
+              <th class="c" style="width:52px">ምጣኔ</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>`;
+    } else if (reportType === 'grade') {
+      const { grade, summary = {}, students: gradeStudents = [], filters = {} } = data;
+      const shiftLabel =
+        filters.shift === 'night' ? 'የማታ ፈረቃ' : filters.shift === 'weekend' ? 'የቀን / ቅዳሜና እሁድ' : 'ሁሉም ፈረቃ';
+      const dateLabel =
+        filters.startDate || filters.endDate
+          ? ` | ቀን: ${filters.startDate || 'ሁሉም'} — ${filters.endDate || 'ዛሬ'}`
+          : '';
+      const filtered = gradeStudents.filter((s) => {
+        const sRate = s.overallRate ?? (s.overallSessions > 0 ? Math.round((s.overallAttended / s.overallSessions) * 100) : 0);
+        if (onlyAtRisk && !(s.overallSessions > 0 && sRate < 75)) return false;
+        if (q) {
+          const hay = `${s.studentName || ''} ${s.studentCustomId || ''} ${s.phone || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      docTitle = `የ${formatGradeAmharic(grade)} የመገኘትና የክትትል ሪፖርት`;
+      docSubtitle = `ፈረቃ: ${shiftLabel}${dateLabel}${onlyAtRisk ? ' | ዝቅተኛ ብቻ (<75%)' : ''}`;
+
+      const rowsHtml =
+        filtered.length === 0
+          ? `<tr><td colspan="10" class="empty-cell">በተመረጡት ማጣሪያዎች የተገኘ ተማሪ የለም።</td></tr>`
+          : filtered
+              .map((s, idx) => {
+                const sRate = s.overallRate ?? (s.overallSessions > 0 ? Math.round((s.overallAttended / s.overallSessions) * 100) : 0);
+                return `
+                <tr>
+                  <td class="c">${idx + 1}</td>
+                  <td class="mono">${escapeHtml(s.studentCustomId || '—')}</td>
+                  <td class="bold">${escapeHtml(s.studentName)}</td>
+                  <td class="c">${escapeHtml(formatShiftPlain(s.shift, s.studentType))}</td>
+                  <td class="c text-ok bold">${s.overallAttended || 0}</td>
+                  <td class="c">${s.late || 0}</td>
+                  <td class="c">${s.excused || 0}</td>
+                  <td class="c text-bad bold">${s.overallMissed ?? s.absent ?? 0}</td>
+                  <td class="c">${s.overallSessions || 0}</td>
+                  <td class="c">${rateBadgeHtml(sRate)}</td>
+                </tr>`;
+              })
+              .join('');
+
+      bodyHtml = `
+        <div class="kpi-grid kpi-4">
+          <div class="kpi-box">
+            <div class="kpi-label">አጠቃላይ ተማሪዎች</div>
+            <div class="kpi-val">${summary.totalStudents ?? gradeStudents.length}</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">የተካሄዱ ክፍለ-ጊዜዎች</div>
+            <div class="kpi-val">${summary.totalSessions ?? 0}</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">አማካይ የመገኘት ምጣኔ</div>
+            <div class="kpi-val text-brand">${summary.averageRate ?? 0}%</div>
+          </div>
+          <div class="kpi-box kpi-danger">
+            <div class="kpi-label">ዝቅተኛ (&lt;75%)</div>
+            <div class="kpi-val text-bad">${summary.atRiskCount ?? 0}</div>
+          </div>
+        </div>
+        <div class="section-title">የተማሪዎች ዝርዝር የመገኘት ሁኔታ — ${filtered.length} ተማሪዎች</div>
+        <table>
+          <thead>
+            <tr>
+              <th class="c" style="width:32px">ተ.ቁ</th>
+              <th style="width:94px">መለያ ቁጥር</th>
+              <th>የተማሪ ስም</th>
+              <th class="c" style="width:48px">ፈረቃ</th>
+              <th class="c" style="width:46px">የተገኘ</th>
+              <th class="c" style="width:44px">የዘገየ</th>
+              <th class="c" style="width:44px">በፈቃድ</th>
+              <th class="c" style="width:44px">የቀረ</th>
+              <th class="c" style="width:48px">ክፍለ-ጊዜ</th>
+              <th class="c" style="width:52px">ምጣኔ</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>`;
+    } else if (reportType === 'date') {
+      const { date, summary = {}, records = [] } = data;
+      const filteredRecords = records.filter((r) => {
+        if (!q) return true;
+        return `${r.studentName || ''} ${r.studentId || ''} ${r.grade || ''} ${r.courseName || ''} ${r.status || ''}`
+          .toLowerCase()
+          .includes(q);
+      });
+
+      docTitle = `የዕለታዊ መገኘት ሪፖርት: ${formatEthiopianDate(date)}`;
+      docSubtitle = `ቀን: ${date} | ጠቅላላ ተማሪዎች: ${summary.totalRecords ?? records.length}`;
+
+      const rowsHtml =
+        filteredRecords.length === 0
+          ? `<tr><td colspan="8" class="empty-cell">በዚህ ቀን የተመዘገበ መገኘት የለም።</td></tr>`
+          : filteredRecords
+              .map(
+                (r, idx) => `
+              <tr>
+                <td class="c">${idx + 1}</td>
+                <td class="mono">${r.time ? escapeHtml(new Date(r.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })) : '—'}</td>
+                <td class="mono">${escapeHtml(r.studentId || '—')}</td>
+                <td class="bold">${escapeHtml(r.studentName)}</td>
+                <td>${escapeHtml(formatGradeAmharic(r.grade))}</td>
+                <td class="c">${escapeHtml(formatShiftPlain(r.shift, r.studentType))}</td>
+                <td>${escapeHtml(r.courseName || '—')}</td>
+                <td class="c">${statusLabelHtml(r.status)}</td>
+              </tr>`
+              )
+              .join('');
+
+      bodyHtml = `
+        <div class="kpi-grid kpi-5">
+          <div class="kpi-box"><div class="kpi-label">በሰዓቱ</div><div class="kpi-val text-ok">${summary.totalOnTime ?? 0}</div></div>
+          <div class="kpi-box"><div class="kpi-label">የዘገዩ</div><div class="kpi-val text-warn">${summary.totalLate ?? 0}</div></div>
+          <div class="kpi-box"><div class="kpi-label">በፈቃድ</div><div class="kpi-val text-info">${summary.totalExcused ?? 0}</div></div>
+          <div class="kpi-box"><div class="kpi-label">ያልተገኙ</div><div class="kpi-val text-bad">${summary.totalAbsent ?? 0}</div></div>
+          <div class="kpi-box"><div class="kpi-label">ምጣኔ</div><div class="kpi-val text-brand">${summary.attendanceRate ?? 0}%</div></div>
+        </div>
+        <div class="section-title">የዕለቱ የተማሪዎች መዝገብ (${filteredRecords.length})</div>
+        <table>
+          <thead>
+            <tr>
+              <th class="c" style="width:32px">ተ.ቁ</th>
+              <th style="width:58px">ሰዓት</th>
+              <th style="width:92px">መለያ ቁጥር</th>
+              <th>የተማሪ ስም</th>
+              <th style="width:66px">ክፍል</th>
+              <th class="c" style="width:46px">ፈረቃ</th>
+              <th>ክፍለ-ጊዜ / ኮርስ</th>
+              <th class="c" style="width:64px">ሁኔታ</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>`;
+    } else if (reportType === 'student') {
+      const { student = {}, summary = {}, courseSummaries = [], attendanceHistory = [] } = data;
+      docTitle = `የተማሪ ${student.fullName || '—'} የመገኘት ሪፖርት`;
+      docSubtitle = `መለያ: ${student.studentId || '—'} | ክፍል: ${formatGradeAmharic(student.grade)} | ፈረቃ: ${formatShiftPlain(student.shift, student.studentType)} | ስልክ: ${student.phone || '—'}`;
+
+      const courseRows =
+        courseSummaries.length === 0
+          ? `<tr><td colspan="6" class="empty-cell">የተመዘገበበት ኮርስ የለም።</td></tr>`
+          : courseSummaries
+              .map((cs) => {
+                const cRate = cs.rate ?? (cs.totalSessions > 0 ? Math.round((cs.attended / cs.totalSessions) * 100) : 0);
+                return `
+                <tr>
+                  <td class="bold">${escapeHtml(cs.courseName)}</td>
+                  <td>${escapeHtml(cs.teacherName || '—')}</td>
+                  <td class="c">${cs.totalSessions || 0}</td>
+                  <td class="c text-ok bold">${cs.attended || 0}</td>
+                  <td class="c text-bad bold">${cs.missed || 0}</td>
+                  <td class="c">${rateBadgeHtml(cRate)}</td>
+                </tr>`;
+              })
+              .join('');
+
+      const histRows =
+        attendanceHistory.length === 0
+          ? `<tr><td colspan="5" class="empty-cell">የመገኘት ታሪክ አልተገኘም።</td></tr>`
+          : attendanceHistory
+              .map(
+                (h, idx) => `
+              <tr>
+                <td class="c">${idx + 1}</td>
+                <td>${escapeHtml(formatEthiopianDate(h.date))}</td>
+                <td>${escapeHtml(h.courseName || '—')}</td>
+                <td class="c">${escapeHtml(formatShiftPlain(h.shift))}</td>
+                <td class="c">${statusLabelHtml(h.status)}</td>
+              </tr>`
+              )
+              .join('');
+
+      bodyHtml = `
+        <div class="kpi-grid kpi-4">
+          <div class="kpi-box"><div class="kpi-label">ክፍለ-ጊዜዎች</div><div class="kpi-val">${summary.totalSessions ?? 0}</div></div>
+          <div class="kpi-box"><div class="kpi-label">የተገኘበት</div><div class="kpi-val text-ok">${summary.totalAttended ?? 0}</div></div>
+          <div class="kpi-box"><div class="kpi-label">የቀረበት</div><div class="kpi-val text-bad">${summary.totalMissed ?? 0}</div></div>
+          <div class="kpi-box"><div class="kpi-label">የመገኘት ምጣኔ</div><div class="kpi-val text-brand">${summary.overallRate ?? 0}%</div></div>
+        </div>
+        <div class="section-title">የኮርሶች ማጠቃለያ (${courseSummaries.length})</div>
+        <table>
+          <thead>
+            <tr>
+              <th>ኮርስ</th>
+              <th>መምህር</th>
+              <th class="c">ክፍለ-ጊዜ</th>
+              <th class="c">የተገኘ</th>
+              <th class="c">የቀረ</th>
+              <th class="c">ምጣኔ</th>
+            </tr>
+          </thead>
+          <tbody>${courseRows}</tbody>
+        </table>
+        <div class="section-title">የመገኘት ታሪክ (${attendanceHistory.length})</div>
+        <table>
+          <thead>
+            <tr>
+              <th class="c" style="width:36px">ተ.ቁ</th>
+              <th style="width:130px">ቀን</th>
+              <th>ኮርስ / ክፍለ-ጊዜ</th>
+              <th class="c" style="width:54px">ፈረቃ</th>
+              <th class="c" style="width:70px">ሁኔታ</th>
+            </tr>
+          </thead>
+          <tbody>${histRows}</tbody>
+        </table>`;
+    } else if (reportType === 'course') {
+      const { course = {}, summary = {}, students: courseStudents = [] } = data;
+      docTitle = `የኮርስ መገኘት ሪፖርት: ${course.name || '—'}`;
+      docSubtitle = `ኮድ: ${course.code || '—'} | መምህር: ${course.teacherName || 'ያልተመደበ'} | ክፍል: ${formatGradeAmharic(course.grade)}`;
+
+      const rowsHtml =
+        courseStudents.length === 0
+          ? `<tr><td colspan="8" class="empty-cell">በዚህ ኮርስ የተመዘገበ ተማሪ የለም።</td></tr>`
+          : courseStudents
+              .map((s, idx) => {
+                const sRate = s.rate ?? (s.totalSessions > 0 ? Math.round((s.attended / s.totalSessions) * 100) : 0);
+                return `
+                <tr>
+                  <td class="c">${idx + 1}</td>
+                  <td class="mono">${escapeHtml(s.studentCustomId || '—')}</td>
+                  <td class="bold">${escapeHtml(s.studentName)}</td>
+                  <td class="mono">${escapeHtml(s.phone || '—')}</td>
+                  <td class="c text-ok bold">${s.attended || 0}</td>
+                  <td class="c text-bad bold">${s.missed || 0}</td>
+                  <td class="c">${s.totalSessions || 0}</td>
+                  <td class="c">${rateBadgeHtml(sRate)}</td>
+                </tr>`;
+              })
+              .join('');
+
+      bodyHtml = `
+        <div class="kpi-grid kpi-3">
+          <div class="kpi-box"><div class="kpi-label">የተመዘገቡ ተማሪዎች</div><div class="kpi-val">${summary.totalEnrolled ?? courseStudents.length}</div></div>
+          <div class="kpi-box"><div class="kpi-label">አጠቃላይ ክፍለ-ጊዜዎች</div><div class="kpi-val">${summary.totalSessions ?? 0}</div></div>
+          <div class="kpi-box"><div class="kpi-label">አማካይ ምጣኔ</div><div class="kpi-val text-brand">${summary.averageRate ?? 0}%</div></div>
+        </div>
+        <div class="section-title">የተማሪዎች ዝርዝር (${courseStudents.length})</div>
+        <table>
+          <thead>
+            <tr>
+              <th class="c" style="width:32px">ተ.ቁ</th>
+              <th style="width:94px">መለያ ቁጥር</th>
+              <th>የተማሪ ስም</th>
+              <th style="width:88px">ስልክ</th>
+              <th class="c">የተገኘ</th>
+              <th class="c">የቀረ</th>
+              <th class="c">ጠቅላላ</th>
+              <th class="c">ምጣኔ</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>`;
+    } else if (reportType === 'teacher') {
+      const { teacher = {}, summary = {}, courses: teacherCourses = [] } = data;
+      docTitle = `የመምህር ${teacher.fullName || '—'} የኮርሶችና የተማሪዎች ሪፖርት`;
+      docSubtitle = `ኢሜይል: ${teacher.email || '—'} | ስልክ: ${teacher.phone || '—'}`;
+
+      const courseBlocks = teacherCourses
+        .map((c) => {
+          const rows =
+            (c.students || []).length === 0
+              ? `<tr><td colspan="7" class="empty-cell">የተመዘገበ ተማሪ የለም።</td></tr>`
+              : (c.students || [])
+                  .map((s, sIdx) => {
+                    const rate = s.rate ?? (s.totalSessions > 0 ? Math.round((s.attended / s.totalSessions) * 100) : 0);
+                    return `
+                    <tr>
+                      <td class="c">${sIdx + 1}</td>
+                      <td class="mono">${escapeHtml(s.studentCustomId || '—')}</td>
+                      <td class="bold">${escapeHtml(s.studentName)}</td>
+                      <td>${escapeHtml(formatGradeAmharic(s.grade || c.grade))}</td>
+                      <td class="c text-ok bold">${s.attended || 0}</td>
+                      <td class="c text-bad bold">${s.missed || 0}</td>
+                      <td class="c">${rateBadgeHtml(rate)}</td>
+                    </tr>`;
+                  })
+                  .join('');
+
+          return `
+            <div class="section-title">${escapeHtml(c.courseName)} (${escapeHtml(c.courseCode || '—')} • ${escapeHtml(formatGradeAmharic(c.grade))} • ${c.totalSessions || 0} ቀናት)</div>
+            <table>
+              <thead>
+                <tr>
+                  <th class="c" style="width:32px">ተ.ቁ</th>
+                  <th style="width:94px">መለያ ቁጥር</th>
+                  <th>የተማሪ ስም</th>
+                  <th style="width:74px">ክፍል</th>
+                  <th class="c">የተገኘ</th>
+                  <th class="c">የቀረ</th>
+                  <th class="c">ምጣኔ</th>
+                </tr>
+              </thead>
+              <tbody>${rows}</tbody>
+            </table>`;
+        })
+        .join('');
+
+      bodyHtml = `
+        <div class="kpi-grid kpi-2">
+          <div class="kpi-box"><div class="kpi-label">የተመደቡ ኮርሶች</div><div class="kpi-val">${summary.totalCourses ?? teacherCourses.length}</div></div>
+          <div class="kpi-box"><div class="kpi-label">አጠቃላይ ተማሪዎች</div><div class="kpi-val">${summary.totalStudents ?? 0}</div></div>
+        </div>
+        ${courseBlocks}`;
+    }
+
+    return `<!DOCTYPE html>
+<html lang="am">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(fileTitle)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 10mm 12mm; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 0;
+      background: #ffffff;
+      color: #0f172a;
+      font-family: 'Noto Sans Ethiopic', 'Nyala', 'Abyssinica SIL', 'Segoe UI', system-ui, sans-serif;
+      font-size: 11px;
+      line-height: 1.4;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .doc-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 12px;
+      border-bottom: 2px solid #1657b8;
+      padding-bottom: 8px;
+      margin-bottom: 12px;
+    }
+    .church-line {
+      font-size: 9.5px;
+      font-weight: 700;
+      color: #1657b8;
+      margin: 0 0 3px 0;
+    }
+    .doc-title {
+      font-size: 15px;
+      font-weight: 800;
+      color: #0f172a;
+      margin: 0 0 2px 0;
+    }
+    .doc-sub {
+      font-size: 10px;
+      color: #475569;
+      margin: 0;
+    }
+    .doc-date {
+      text-align: right;
+      white-space: nowrap;
+      font-size: 9.5px;
+      color: #475569;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 4px 8px;
+      background: #f8fafc;
+    }
+    .doc-date strong { display: block; color: #0f172a; font-size: 10.5px; }
+    .kpi-grid { display: grid; gap: 8px; margin-bottom: 12px; }
+    .kpi-2 { grid-template-columns: repeat(2, 1fr); }
+    .kpi-3 { grid-template-columns: repeat(3, 1fr); }
+    .kpi-4 { grid-template-columns: repeat(4, 1fr); }
+    .kpi-5 { grid-template-columns: repeat(5, 1fr); }
+    .kpi-box {
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 7px 9px;
+      background: #f8fafc;
+    }
+    .kpi-danger { background: #fef2f2; border-color: #fecaca; }
+    .kpi-label { font-size: 9.5px; font-weight: 700; color: #475569; }
+    .kpi-val { font-size: 16px; font-weight: 900; color: #0f172a; margin-top: 2px; }
+    .kpi-sub { font-size: 9px; color: #64748b; margin-top: 1px; }
+    .section-title {
+      font-size: 11.5px;
+      font-weight: 800;
+      color: #0f172a;
+      margin: 10px 0 6px 0;
+      padding-left: 6px;
+      border-left: 3px solid #1657b8;
+    }
+    .compact-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 5px 10px;
+      margin-bottom: 12px;
+    }
+    .compact-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border: 1px solid #e2e8f0;
+      border-radius: 5px;
+      padding: 4px 7px;
+      font-size: 10px;
+      background: #ffffff;
+    }
+    .shift-pill {
+      display: inline-block;
+      font-size: 8.5px;
+      font-weight: 700;
+      padding: 1px 4px;
+      border-radius: 3px;
+      background: #f1f5f9;
+      color: #334155;
+      margin-left: 3px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 10px;
+      font-size: 10px;
+    }
+    thead { display: table-header-group; }
+    tr { break-inside: avoid; page-break-inside: avoid; }
+    th {
+      background: #eff6ff;
+      color: #0f172a;
+      font-weight: 800;
+      font-size: 9.5px;
+      text-align: left;
+      padding: 6px 5px;
+      border: 1px solid #cbd5e1;
+    }
+    td {
+      padding: 4.5px 5px;
+      border: 1px solid #e2e8f0;
+      color: #1e293b;
+      vertical-align: middle;
+    }
+    tbody tr:nth-child(even) td { background: #f8fafc; }
+    .c { text-align: center; }
+    .bold { font-weight: 700; }
+    .mono { font-family: Consolas, 'Courier New', monospace; font-size: 9.5px; }
+    .text-brand { color: #1657b8; }
+    .text-ok { color: #059669; }
+    .text-warn { color: #d97706; }
+    .text-info { color: #2563eb; }
+    .text-bad { color: #dc2626; }
+    .badge {
+      display: inline-block;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-weight: 800;
+      font-size: 9.5px;
+    }
+    .badge-ok { background: #dcfce7; color: #166534; }
+    .badge-warn { background: #fef3c7; color: #92400e; }
+    .badge-info { background: #dbeafe; color: #1e40af; }
+    .badge-bad { background: #fee2e2; color: #991b1b; }
+    .empty-cell { text-align: center; padding: 14px; color: #64748b; }
+    .doc-footer {
+      margin-top: 12px;
+      padding-top: 6px;
+      border-top: 1px solid #e2e8f0;
+      display: flex;
+      justify-content: space-between;
+      font-size: 9px;
+      color: #64748b;
+    }
+  </style>
+</head>
+<body>
+  <div class="doc-header">
+    <div>
+      <p class="church-line">ማህደረ ስብሐት ቅድስት ልደታ ለማርያም ደብረ መድኃኒት መድኃኔዓለም ቤተክርስቲያን • ተክለ ሳዊሮስ ሰንበት ትምህርት ቤት</p>
+      <h1 class="doc-title">${escapeHtml(docTitle)}</h1>
+      <p class="doc-sub">${escapeHtml(docSubtitle)}</p>
+    </div>
+    <div class="doc-date">
+      የተዘጋጀበት ቀን
+      <strong>${escapeHtml(todayEth)}</strong>
+    </div>
+  </div>
+  ${bodyHtml}
+  <div class="doc-footer">
+    <span>ተክለ ሳዊሮስ ሰንበት ትምህርት ቤት — የመገኘት ክትትል ሥርዓት</span>
+    <span>የተዘጋጀበት ቀን: ${escapeHtml(todayEth)}</span>
+  </div>
+</body>
+</html>`;
+  };
+
   const handlePrint = () => {
-    window.print();
+    if (!data) {
+      toast.error('እባክዎ መጀመሪያ ሪፖርት ያመንጩ');
+      return;
+    }
+    const html = buildPrintableReportHtml();
+    if (!html) {
+      window.print();
+      return;
+    }
+
+    // Print via a clean, isolated hidden iframe so sidebar/header/backdrop-blur never corrupt the PDF
+    const iframe = document.createElement('iframe');
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.style.visibility = 'hidden';
+    document.body.appendChild(iframe);
+
+    const fileTitle = `Tekle-Sawiros-${reportType}-report-${getEthiopianLocalDateString()}`;
+    const prevDocTitle = document.title;
+
+    const cleanup = () => {
+      document.title = prevDocTitle;
+      if (iframe.parentNode) {
+        iframe.parentNode.removeChild(iframe);
+      }
+    };
+
+    try {
+      const iframeWin = iframe.contentWindow;
+      const iframeDoc = iframeWin.document;
+      iframeDoc.open();
+      iframeDoc.write(html);
+      iframeDoc.close();
+
+      let printed = false;
+      const triggerPrint = () => {
+        if (printed) return;
+        printed = true;
+        try {
+          document.title = fileTitle;
+          iframeWin.onafterprint = cleanup;
+          iframeWin.focus();
+          iframeWin.print();
+        } catch (err) {
+          cleanup();
+          window.print();
+        }
+        setTimeout(cleanup, 120000);
+      };
+
+      if (iframeDoc.fonts && iframeDoc.fonts.ready) {
+        iframeDoc.fonts.ready.then(() => setTimeout(triggerPrint, 80)).catch(triggerPrint);
+        setTimeout(triggerPrint, 450);
+      } else {
+        setTimeout(triggerPrint, 180);
+      }
+    } catch (err) {
+      cleanup();
+      window.print();
+    }
   };
 
   // ─── Header Banner for UI & Print ──────────────────────────────────
@@ -1491,46 +2191,41 @@ const ReportsManagement = () => {
           subtitle={`የቀን ክልል: ${filters.startDate || 'ሁሉም'} — ${filters.endDate || 'ዛሬ'} | ዝቅተኛ መለኪያ: <${filters.threshold || 75}%`}
         />
 
-        {/* KPI Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        {/* KPI Grid — Executive Summary (no misleading raw cumulative Present/Absent record sums) */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
           <Card className="p-4 bg-surface-card border-subtle">
             <span className="text-[11px] text-muted font-medium">አጠቃላይ ተገኝነት</span>
             <div className="text-2xl font-black text-brand-primary mt-1">{summary.attendanceRate ?? 0}%</div>
-            <span className="text-[10px] text-muted block">{summary.totalRecords ?? 0} መዝገቦች</span>
-            {summary.activeTrackedStudents > 0 && summary.neverAttendedCount > 0 && (
+            {summary.activeTrackedStudents > 0 && summary.neverAttendedCount > 0 ? (
               <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 block mt-0.5">
                 ንቁ ተማሪዎች ({summary.activeTrackedStudents}): {summary.activeAttendanceRate ?? 0}%
               </span>
+            ) : (
+              <span className="text-[10px] text-muted block">{summary.totalSessions ?? 0} ክፍለ-ጊዜያት</span>
             )}
           </Card>
           <Card className="p-4 bg-surface-card border-subtle">
-            <span className="text-[11px] text-emerald-600 font-medium">በሰዓቱ (Present)</span>
-            <div className="text-2xl font-black text-emerald-600 mt-1">{summary.present ?? 0}</div>
-            <span className="text-[10px] text-muted">በሰዓቱ: {summary.onTimeRate ?? 0}%</span>
-          </Card>
-          <Card className="p-4 bg-surface-card border-subtle">
-            <span className="text-[11px] text-amber-600 font-medium">የዘገዩ (Late)</span>
-            <div className="text-2xl font-black text-amber-600 mt-1">{summary.late ?? 0}</div>
-          </Card>
-          <Card className="p-4 bg-surface-card border-subtle">
-            <span className="text-[11px] text-blue-600 font-medium">በፈቃድ (Excused)</span>
-            <div className="text-2xl font-black text-blue-600 mt-1">{summary.excused ?? 0}</div>
-          </Card>
-          <Card className="p-4 bg-surface-card border-subtle">
-            <span className="text-[11px] text-rose-600 font-medium">ያልተገኙ (Absent)</span>
-            <div className="text-2xl font-black text-rose-600 mt-1">{summary.absent ?? 0}</div>
+            <span className="text-[11px] text-muted font-medium">የተከታተሉ ተማሪዎች</span>
+            <div className="text-2xl font-black text-main mt-1">{summary.trackedStudents ?? 0}</div>
+            <span className="text-[10px] text-muted block">
+              ንቁ: <strong className="text-emerald-600">{summary.activeTrackedStudents ?? 0}</strong> • 0%: <strong className="text-rose-600">{summary.neverAttendedCount ?? 0}</strong>
+            </span>
           </Card>
           <Card className="p-4 bg-rose-50/60 dark:bg-rose-950/20 border-rose-200 dark:border-rose-900/40">
             <span className="text-[11px] text-rose-600 font-bold flex items-center gap-1">
               <AlertTriangle className="w-3.5 h-3.5" /> ዝቅተኛ (&lt;{filters.threshold || 75}%)
             </span>
             <div className="text-2xl font-black text-rose-600 mt-1">{summary.atRiskCount ?? atRiskStudents.length}</div>
-            <span className="text-[10px] text-muted block">🌟 ≥90%: {summary.excellentCount ?? 0}</span>
             {summary.neverAttendedCount > 0 && (
               <span className="text-[10px] font-semibold text-rose-600/80 dark:text-rose-400 block">
                 ያልጀመሩ (0%): {summary.neverAttendedCount}
               </span>
             )}
+          </Card>
+          <Card className="p-4 bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900/40">
+            <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-bold">🌟 ጥሩ ተገኝነት (≥90%)</span>
+            <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-1">{summary.excellentCount ?? 0}</div>
+            <span className="text-[10px] text-muted block">በሰዓቱ ምጣኔ: {summary.onTimeRate ?? 0}%</span>
           </Card>
         </div>
 
@@ -1832,6 +2527,7 @@ const ReportsManagement = () => {
 
   return (
     <div className="space-y-6">
+      <div className="print:hidden">
       <PageHeader
         title="የመገኘትና የስርዓት ሪፖርቶች"
         subtitle="አጠቃላይ፣ በተማሪ፣ በክፍል፣ በኮርስ፣ በመምህር ወይም በቀን ዝርዝር ሪፖርቶችን ያመንጩ፣ በExcel/CSV ያውርዱ ወይም ወደ ቴሌግራም ይላኩ።"
@@ -1878,6 +2574,7 @@ const ReportsManagement = () => {
           )
         }
       />
+      </div>
 
       {/* Filters Card */}
       <Card className="p-5 space-y-4 print:hidden">
