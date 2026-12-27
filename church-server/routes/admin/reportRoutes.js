@@ -325,12 +325,12 @@ router.get('/overview', async (req, res) => {
 
     const studentStatsList = Array.from(studentMap.values()).map((s) => {
       const attended = s.present + s.late;
-      const effectiveDenom = Math.max(1, s.total - s.excused);
-      const rate = s.total > 0 ? Math.round((attended / s.total) * 100) : 0;
+      const countable = s.present + s.late + s.absent;
+      const rate = countable > 0 ? Math.round((attended / countable) * 100) : (s.total > 0 ? 100 : 0);
       return {
         ...s,
         attended,
-        effectiveRate: Math.round((attended / effectiveDenom) * 100),
+        effectiveRate: rate,
         rate,
       };
     });
@@ -341,11 +341,14 @@ router.get('/overview', async (req, res) => {
 
     const excellentCount = studentStatsList.filter((s) => s.rate >= 90).length;
 
-    const formatShiftStat = (b) => ({
-      ...b,
-      attended: b.present + b.late,
-      rate: b.total > 0 ? Math.round(((b.present + b.late) / b.total) * 100) : 0,
-    });
+    const formatShiftStat = (b) => {
+      const bCountable = b.present + b.late + b.absent;
+      return {
+        ...b,
+        attended: b.present + b.late,
+        rate: bCountable > 0 ? Math.round(((b.present + b.late) / bCountable) * 100) : (b.total > 0 ? 100 : 0),
+      };
+    };
 
     res.json({
       success: true,
@@ -620,17 +623,7 @@ router.get('/grade/:grade', async (req, res) => {
       sessionDateQuery = { sessionDate: { $lte: endDate } };
     }
 
-    // 5. Query all Attendance records for these students in this grade / date range (excluding cancelled sessions)
-    const rawGradeAttendances = await Attendance.find({
-      student: { $in: studentIds },
-      ...dateQuery,
-    })
-      .populate('sessionId', 'status sessionDate')
-      .sort({ date: -1, checkInTime: -1 })
-      .lean();
-    const attendanceRecords = rawGradeAttendances.filter((a) => !(a.sessionId && a.sessionId.status === 'cancelled'));
-
-    // 6. Query ClassSessions held for this grade / shift
+    // 5. Query ClassSessions held for THIS grade / shift / date range FIRST
     // IMPORTANT: Only include combined sessions if they target this grade or target ALL grades!
     const sessionQuery = {
       $or: [
@@ -649,43 +642,68 @@ router.get('/grade/:grade', async (req, res) => {
       status: { $in: ['closed', 'open', 'completed', 'active'] },
       ...sessionDateQuery,
     };
-    if (shift && shift !== 'all') {
-      const sNorm = String(shift).toLowerCase().trim();
-      const nightRx = /night|ማታ/i;
-      if (sNorm === 'night' || sNorm === 'የማታ' || sNorm === 'ማታ' || nightRx.test(sNorm)) {
-        sessionQuery.$and = [{ $or: [{ shift: nightRx }, { targetShifts: nightRx }] }];
-      } else if (sNorm === 'weekend' || sNorm === 'day' || sNorm === 'የቀን' || sNorm === 'ቀን') {
-        sessionQuery.$and = [
-          {
-            $or: [
-              { shift: { $not: nightRx } },
-              { targetShifts: { $in: ['weekend', 'day', 'all'] } },
-            ],
-          },
-        ];
-      }
+    const sNorm = shift && shift !== 'all' ? String(shift).toLowerCase().trim() : '';
+    const nightRx = /night|ማታ/i;
+    const isFilteringNight = Boolean(sNorm && (sNorm === 'night' || sNorm === 'የማታ' || sNorm === 'ማታ' || nightRx.test(sNorm)));
+    const isFilteringWeekend = Boolean(sNorm && (sNorm === 'weekend' || sNorm === 'day' || sNorm === 'የቀን' || sNorm === 'ቀን'));
+
+    if (isFilteringNight) {
+      sessionQuery.$and = [{ $or: [{ shift: nightRx }, { targetShifts: nightRx }] }];
+    } else if (isFilteringWeekend) {
+      sessionQuery.$and = [
+        {
+          $or: [
+            { shift: { $not: nightRx } },
+            { targetShifts: { $in: ['weekend', 'day', 'all'] } },
+          ],
+        },
+      ];
     }
-    const classSessions = await ClassSession.find(sessionQuery)
-      .select('_id sessionDate title grade shift status startTime endTime createdBy stats')
-      .populate('createdBy', 'fullName')
-      .sort({ sessionDate: -1 })
-      .lean()
-      .catch(() => []);
+
+    const [classSessions, rawGradeAttendances] = await Promise.all([
+      ClassSession.find(sessionQuery)
+        .select('_id sessionDate title grade shift status startTime endTime createdBy stats')
+        .populate('createdBy', 'fullName')
+        .sort({ sessionDate: -1 })
+        .lean()
+        .catch(() => []),
+      // Keep raw sessionId (unpopulated) so orphaned/deleted sessionIds are never mistaken for null legacy records!
+      Attendance.find({
+        student: { $in: studentIds },
+        ...dateQuery,
+      })
+        .sort({ date: -1, checkInTime: -1 })
+        .lean(),
+    ]);
+
+    const validSessionIdSet = new Set(classSessions.map((cs) => cs._id.toString()));
+    const validSessionDateSet = new Set(classSessions.map((cs) => cs.sessionDate).filter(Boolean));
+
+    // 6. Scope Attendance records strictly to valid sessions for this Grade + Shift
+    //    (prevents deleted/cancelled sessions, wrong-shift scans, or other-grade sessions from inflating totalSessionsHeld!)
+    const attendanceRecords = rawGradeAttendances.filter((att) => {
+      if (att.sessionId) {
+        return validSessionIdSet.has(att.sessionId.toString());
+      }
+      // Genuine legacy / manual roll-call record (sessionId === null): respect shift filter if active
+      if (isFilteringNight) {
+        return nightRx.test(String(att.shift || ''));
+      }
+      if (isFilteringWeekend) {
+        return !nightRx.test(String(att.shift || ''));
+      }
+      return true;
+    });
 
     // 7. Calculate total distinct sessions held for this class
-    const distinctSessionKeys = new Set();
-    classSessions.forEach((cs) => {
-      distinctSessionKeys.add(cs._id.toString());
-    });
+    //    Count all valid ClassSessions, plus genuine legacy (sessionId: null) dates not already covered by a ClassSession
+    const distinctSessionKeys = new Set(validSessionIdSet);
     attendanceRecords.forEach((att) => {
-      if (att.sessionId?._id) {
-        distinctSessionKeys.add(att.sessionId._id.toString());
-      } else if (att.sessionId) {
-        distinctSessionKeys.add(att.sessionId.toString());
-      } else if (att.date) {
+      if (!att.sessionId && att.date) {
         const dateStr = toEthiopianDateKey(att.date);
-        const sName = att.session || att.courseName || 'regular';
-        distinctSessionKeys.add(`${dateStr}_${sName}`);
+        if (dateStr && !validSessionDateSet.has(dateStr)) {
+          distinctSessionKeys.add(`legacy_${dateStr}`);
+        }
       }
     });
 
@@ -701,12 +719,10 @@ router.get('/grade/:grade', async (req, res) => {
         studentRecordsMap.set(sId, new Map());
       }
       const sessionMap = studentRecordsMap.get(sId);
-      const sessionKey = att.sessionId?._id
-        ? att.sessionId._id.toString()
-        : att.sessionId
+      const sessionKey = att.sessionId
         ? att.sessionId.toString()
         : att.date
-        ? toEthiopianDateKey(att.date)
+        ? `legacy_${toEthiopianDateKey(att.date)}`
         : att._id.toString();
 
       if (!sessionMap.has(sessionKey)) {
@@ -826,7 +842,7 @@ router.get('/grade/:grade', async (req, res) => {
         atRiskCount,
         averageRate,
       },
-      sessions: classSessions.slice(0, 25).map((cs) => ({
+      sessions: classSessions.slice(0, 60).map((cs) => ({
         _id: cs._id,
         title: cs.title || cs.grade,
         sessionDate: cs.sessionDate,
