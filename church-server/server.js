@@ -169,10 +169,23 @@ app.use('/api/auth', authRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/admin/teachers', teacherAdminRoutes);
 app.use('/api/admin/students', adminStudentRoutes);
-// Serve locally uploaded resource files (works cleanly behind /api/[...path] Next.js proxy)
-const uploadsRoot = path.join(__dirname, 'uploads');
-app.use('/api/uploads', express.static(uploadsRoot));
-app.use('/uploads', express.static(uploadsRoot));
+// Serve persistent VPS uploaded files (works cleanly behind /api/[...path] Next.js proxy)
+const { getUploadsRoot, REPO_UPLOADS_FALLBACK } = require('./utils/localFileStorage');
+const uploadsRoot = getUploadsRoot();
+const staticUploadOptions = {
+  maxAge: '7d',
+  setHeaders: (res, filePath) => {
+    if (/\.(pdf|png|jpe?g|gif|webp|mp3|m4a|wav|ogg|mp4|webm)$/i.test(filePath)) {
+      res.setHeader('Content-Disposition', 'inline');
+    }
+  },
+};
+app.use('/api/uploads', express.static(uploadsRoot, staticUploadOptions));
+app.use('/uploads', express.static(uploadsRoot, staticUploadOptions));
+if (path.resolve(uploadsRoot) !== path.resolve(REPO_UPLOADS_FALLBACK)) {
+  app.use('/api/uploads', express.static(REPO_UPLOADS_FALLBACK, staticUploadOptions));
+  app.use('/uploads', express.static(REPO_UPLOADS_FALLBACK, staticUploadOptions));
+}
 
 app.use('/api/upload', uploadRoutes);
 
