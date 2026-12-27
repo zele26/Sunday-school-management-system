@@ -463,7 +463,8 @@ router.get('/student/:studentId', async (req, res) => {
       const absent = generalRecords.filter((r) => r.status === 'Absent').length;
       const attended = present + late;
       const totalSessions = generalRecords.length;
-      const rate = totalSessions > 0 ? Math.round((attended / totalSessions) * 100) : 0;
+      const countableGeneral = present + late + absent;
+      const rate = countableGeneral > 0 ? Math.round((attended / countableGeneral) * 100) : (totalSessions > 0 ? 100 : 0);
 
       courseSummaries.push({
         courseId: 'general',
@@ -487,9 +488,9 @@ router.get('/student/:studentId', async (req, res) => {
     const totalAbsent = history.filter((r) => r.status === 'Absent').length;
     const totalAttendedAll = totalPresent + totalLate;
     const totalSessionsAll = history.length;
-    const overallRate = totalSessionsAll > 0 ? Math.round((totalAttendedAll / totalSessionsAll) * 100) : 0;
-    const effectiveDenom = Math.max(1, totalSessionsAll - totalExcused);
-    const effectiveRate = totalSessionsAll > 0 ? Math.round((totalAttendedAll / effectiveDenom) * 100) : 0;
+    const countableAll = totalPresent + totalLate + totalAbsent;
+    const overallRate = countableAll > 0 ? Math.round((totalAttendedAll / countableAll) * 100) : (totalSessionsAll > 0 ? 100 : 0);
+    const effectiveRate = overallRate;
     const fullName = getStudentFullName(student);
 
     // Current consecutive attended streak (history is sorted newest first)
@@ -525,7 +526,7 @@ router.get('/student/:studentId', async (req, res) => {
         overallRate,
         effectiveRate,
         currentStreak,
-        isAtRisk: totalSessionsAll > 0 && overallRate < 75,
+        isAtRisk: countableAll > 0 && overallRate < 75,
       },
       courseSummaries,
       attendanceHistory: history.map((r) => ({
@@ -619,13 +620,15 @@ router.get('/grade/:grade', async (req, res) => {
       sessionDateQuery = { sessionDate: { $lte: endDate } };
     }
 
-    // 5. Query all Attendance records for these students in this grade / date range
-    const attendanceRecords = await Attendance.find({
+    // 5. Query all Attendance records for these students in this grade / date range (excluding cancelled sessions)
+    const rawGradeAttendances = await Attendance.find({
       student: { $in: studentIds },
       ...dateQuery,
     })
+      .populate('sessionId', 'status sessionDate')
       .sort({ date: -1, checkInTime: -1 })
       .lean();
+    const attendanceRecords = rawGradeAttendances.filter((a) => !(a.sessionId && a.sessionId.status === 'cancelled'));
 
     // 6. Query ClassSessions held for this grade / shift
     // IMPORTANT: Only include combined sessions if they target this grade or target ALL grades!
@@ -647,13 +650,15 @@ router.get('/grade/:grade', async (req, res) => {
       ...sessionDateQuery,
     };
     if (shift && shift !== 'all') {
-      if (shift === 'night') {
-        sessionQuery.$and = [{ $or: [{ shift: 'night' }, { targetShifts: 'night' }] }];
-      } else if (shift === 'weekend' || shift === 'day') {
+      const sNorm = String(shift).toLowerCase().trim();
+      const nightRx = /night|ማታ/i;
+      if (sNorm === 'night' || sNorm === 'የማታ' || sNorm === 'ማታ' || nightRx.test(sNorm)) {
+        sessionQuery.$and = [{ $or: [{ shift: nightRx }, { targetShifts: nightRx }] }];
+      } else if (sNorm === 'weekend' || sNorm === 'day' || sNorm === 'የቀን' || sNorm === 'ቀን') {
         sessionQuery.$and = [
           {
             $or: [
-              { shift: { $in: ['weekend', 'day', 'all', '', null] } },
+              { shift: { $not: nightRx } },
               { targetShifts: { $in: ['weekend', 'day', 'all'] } },
             ],
           },
@@ -673,7 +678,9 @@ router.get('/grade/:grade', async (req, res) => {
       distinctSessionKeys.add(cs._id.toString());
     });
     attendanceRecords.forEach((att) => {
-      if (att.sessionId) {
+      if (att.sessionId?._id) {
+        distinctSessionKeys.add(att.sessionId._id.toString());
+      } else if (att.sessionId) {
         distinctSessionKeys.add(att.sessionId.toString());
       } else if (att.date) {
         const dateStr = toEthiopianDateKey(att.date);
@@ -694,7 +701,9 @@ router.get('/grade/:grade', async (req, res) => {
         studentRecordsMap.set(sId, new Map());
       }
       const sessionMap = studentRecordsMap.get(sId);
-      const sessionKey = att.sessionId
+      const sessionKey = att.sessionId?._id
+        ? att.sessionId._id.toString()
+        : att.sessionId
         ? att.sessionId.toString()
         : att.date
         ? toEthiopianDateKey(att.date)
@@ -713,6 +722,7 @@ router.get('/grade/:grade', async (req, res) => {
     const result = [];
     let grandAttended = 0;
     let grandSessions = 0;
+    let grandCountable = 0;
     let grandLate = 0;
     let grandExcused = 0;
     let grandAbsent = 0;
@@ -747,17 +757,20 @@ router.get('/grade/:grade', async (req, res) => {
 
       // Missed includes recordedAbsent + any unrecorded sessions (no double counting)
       const totalMissed = Math.max(recordedAbsent, Math.max(0, studentTotalSessions - attended - excused));
+      // Approved Excused leave does not penalize attendance %
+      const studentCountable = Math.max(0, studentTotalSessions - excused);
       const studentRate =
-        studentTotalSessions > 0
-          ? Math.round((attended / studentTotalSessions) * 100)
-          : attended > 0
+        studentCountable > 0
+          ? Math.min(100, Math.round((attended / studentCountable) * 100))
+          : studentTotalSessions > 0 || attended > 0
           ? 100
           : 0;
-      const isAtRisk = studentTotalSessions > 0 && studentRate < 75;
+      const isAtRisk = studentCountable > 0 && studentRate < 75;
       if (isAtRisk) atRiskCount++;
 
       grandAttended += attended;
       grandSessions += studentTotalSessions;
+      grandCountable += studentCountable;
       grandLate += late;
       grandExcused += excused;
       grandAbsent += totalMissed;
@@ -787,8 +800,8 @@ router.get('/grade/:grade', async (req, res) => {
     }
 
     const averageRate =
-      grandSessions > 0
-        ? Math.round((grandAttended / grandSessions) * 100)
+      grandCountable > 0
+        ? Math.min(100, Math.round((grandAttended / grandCountable) * 100))
         : students.length > 0
         ? Math.round(result.reduce((acc, s) => acc + s.overallRate, 0) / students.length)
         : 0;
@@ -848,7 +861,9 @@ router.get('/course/:courseId', async (req, res) => {
         .populate('userId', 'email phone')
         .sort({ firstName: 1, lastName: 1 })
         .lean(),
-      Attendance.find({ course: courseObjId, ...dateFilter }).lean(),
+      Attendance.find({ course: courseObjId, ...dateFilter })
+        .populate('sessionId', 'status sessionDate')
+        .lean(),
     ]);
 
     // Fallback to Legacy Course model if ID originated from legacy collection
@@ -878,7 +893,7 @@ router.get('/course/:courseId', async (req, res) => {
 
     const distinctSessionKeys = new Set(
       attendances
-        .map((a) => (a.sessionId ? a.sessionId.toString() : toEthiopianDateKey(a.date)))
+        .map((a) => (a.sessionId?._id ? a.sessionId._id.toString() : a.sessionId ? a.sessionId.toString() : toEthiopianDateKey(a.date)))
         .filter(Boolean)
     );
     const totalSessions = distinctSessionKeys.size;
@@ -899,6 +914,7 @@ router.get('/course/:courseId', async (req, res) => {
 
     const studentSummaries = [];
     let totalAttendedInCourse = 0;
+    let totalCountableInCourse = 0;
     let totalLateInCourse = 0;
     let totalExcusedInCourse = 0;
     let totalAbsentInCourse = 0;
@@ -908,11 +924,13 @@ router.get('/course/:courseId', async (req, res) => {
       const stats = studentMap.get(student._id.toString()) || { present: 0, late: 0, excused: 0, absent: 0 };
       const attended = stats.present + stats.late;
       const missed = Math.max(stats.absent, Math.max(0, totalSessions - attended - stats.excused));
-      const rate = totalSessions > 0 ? Math.round((attended / totalSessions) * 100) : attended > 0 ? 100 : 0;
-      const isAtRisk = totalSessions > 0 && rate < 75;
+      const countable = Math.max(0, totalSessions - stats.excused);
+      const rate = countable > 0 ? Math.min(100, Math.round((attended / countable) * 100)) : (totalSessions > 0 || attended > 0 ? 100 : 0);
+      const isAtRisk = countable > 0 && rate < 75;
       if (isAtRisk) atRiskCount++;
 
       totalAttendedInCourse += attended;
+      totalCountableInCourse += countable;
       totalLateInCourse += stats.late;
       totalExcusedInCourse += stats.excused;
       totalAbsentInCourse += missed;
@@ -937,9 +955,9 @@ router.get('/course/:courseId', async (req, res) => {
     }
 
     const averageRate =
-      students.length > 0 && totalSessions > 0
-        ? Math.round((totalAttendedInCourse / (students.length * totalSessions)) * 100)
-        : 0;
+      totalCountableInCourse > 0
+        ? Math.min(100, Math.round((totalAttendedInCourse / totalCountableInCourse) * 100))
+        : (students.length > 0 && totalSessions > 0 ? 100 : 0);
 
     res.json({
       success: true,
@@ -1026,6 +1044,7 @@ router.get('/teacher/:teacherId', async (req, res) => {
       courseIds.length > 0 ? Student.find({ courses: { $in: courseIds } }).populate('userId', 'email').lean() : [],
       Attendance.find(attendanceQuery)
         .populate('student', 'firstName middleName lastName studentId grade batch')
+        .populate('sessionId', 'status sessionDate')
         .lean(),
     ]);
 
@@ -1039,7 +1058,7 @@ router.get('/teacher/:teacherId', async (req, res) => {
       const courseAtt = attendances.filter((a) => a.course?.toString() === cIdStr);
       const distinctSessions = new Set(
         courseAtt
-          .map((a) => (a.sessionId ? a.sessionId.toString() : toEthiopianDateKey(a.date)))
+          .map((a) => (a.sessionId?._id ? a.sessionId._id.toString() : a.sessionId ? a.sessionId.toString() : toEthiopianDateKey(a.date)))
           .filter(Boolean)
       );
       const totalSessions = distinctSessions.size;
@@ -1070,12 +1089,15 @@ router.get('/teacher/:teacherId', async (req, res) => {
       }
 
       let courseAttendedSum = 0;
+      let courseCountableSum = 0;
       const studentSummaries = courseStudents.map((student) => {
         const stats = byStudent.get(student._id.toString()) || { present: 0, late: 0, excused: 0, absent: 0 };
         const attended = stats.present + stats.late;
         const missed = Math.max(stats.absent, Math.max(0, totalSessions - attended - stats.excused));
-        const rate = totalSessions > 0 ? Math.round((attended / totalSessions) * 100) : attended > 0 ? 100 : 0;
+        const countable = Math.max(0, totalSessions - stats.excused);
+        const rate = countable > 0 ? Math.min(100, Math.round((attended / countable) * 100)) : (totalSessions > 0 || attended > 0 ? 100 : 0);
         courseAttendedSum += attended;
+        courseCountableSum += countable;
 
         return {
           studentId: student._id,
@@ -1089,14 +1111,14 @@ router.get('/teacher/:teacherId', async (req, res) => {
           missed,
           totalSessions,
           rate,
-          isAtRisk: totalSessions > 0 && rate < 75,
+          isAtRisk: countable > 0 && rate < 75,
         };
       });
 
       const courseAverageRate =
-        courseStudents.length > 0 && totalSessions > 0
-          ? Math.round((courseAttendedSum / (courseStudents.length * totalSessions)) * 100)
-          : 0;
+        courseCountableSum > 0
+          ? Math.min(100, Math.round((courseAttendedSum / courseCountableSum) * 100))
+          : (courseStudents.length > 0 && totalSessions > 0 ? 100 : 0);
 
       coursesData.push({
         courseId: course._id,
@@ -1118,7 +1140,7 @@ router.get('/teacher/:teacherId', async (req, res) => {
     if (directSessionAtt.length > 0) {
       const distinctDirectSessions = new Set(
         directSessionAtt
-          .map((a) => (a.sessionId ? a.sessionId.toString() : toEthiopianDateKey(a.date)))
+          .map((a) => (a.sessionId?._id ? a.sessionId._id.toString() : a.sessionId ? a.sessionId.toString() : toEthiopianDateKey(a.date)))
           .filter(Boolean)
       );
       const directTotalSessions = distinctDirectSessions.size;
@@ -1147,26 +1169,29 @@ router.get('/teacher/:teacherId', async (req, res) => {
       }
 
       let directAttSum = 0;
+      let directCountableSum = 0;
       const directStudentSummaries = Array.from(byStudentDirect.values()).map((st) => {
         const attended = st.present + st.late;
         const total = Math.max(directTotalSessions, st.present + st.late + st.excused + st.absent);
         const missed = Math.max(st.absent, Math.max(0, total - attended - st.excused));
-        const rate = total > 0 ? Math.round((attended / total) * 100) : 0;
+        const countable = Math.max(0, total - st.excused);
+        const rate = countable > 0 ? Math.min(100, Math.round((attended / countable) * 100)) : (total > 0 ? 100 : 0);
         directAttSum += attended;
+        directCountableSum += countable;
         return {
           ...st,
           attended,
           missed,
           totalSessions: total,
           rate,
-          isAtRisk: total > 0 && rate < 75,
+          isAtRisk: countable > 0 && rate < 75,
         };
       });
 
       const directAvgRate =
-        directStudentSummaries.length > 0 && directTotalSessions > 0
-          ? Math.round((directAttSum / (directStudentSummaries.length * directTotalSessions)) * 100)
-          : 0;
+        directCountableSum > 0
+          ? Math.min(100, Math.round((directAttSum / directCountableSum) * 100))
+          : (directStudentSummaries.length > 0 && directTotalSessions > 0 ? 100 : 0);
 
       grandTotalStudents += directStudentSummaries.length;
       coursesData.push({

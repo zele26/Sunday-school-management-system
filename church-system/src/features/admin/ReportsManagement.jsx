@@ -37,7 +37,7 @@ import { Select } from '../../components/ui/Select';
 import { Input } from '../../components/ui/Input';
 import { toast } from '../../utils/toast';
 import { formatEthiopianDate, getEthiopianLocalDateString } from '../../utils/ethiopianDate';
-import { formatGradeAmharic } from '../../constants/registrationOptions';
+import { formatGradeAmharic, GRADE_FILTER_OPTIONS } from '../../constants/registrationOptions';
 
 // ─── CSV helpers & Exporter with UTF-8 BOM ───────────────────────────
 const escapeCSV = (val) => {
@@ -431,10 +431,7 @@ const ReportsManagement = () => {
   const [students, setStudents] = useState([]);
   const [courses, setCourses] = useState([]);
   const [teachers, setTeachers] = useState([]);
-  const grades = [
-    'Grade 7', 'Grade 8', 'Grade 9', 'Grade 10', 'Grade 11', 'Grade 12',
-    'Batch 1', 'Batch 2'
-  ];
+  const grades = GRADE_FILTER_OPTIONS.filter((g) => g.value !== '').map((g) => g.value);
 
   const [selectedStudent, setSelectedStudent] = useState('');
   const [selectedGrade, setSelectedGrade] = useState('');
@@ -522,13 +519,16 @@ const ReportsManagement = () => {
     setData((prev) => {
       if (!prev || !prev.students) return prev;
       let totalAbsent = 0;
+      let totalCountable = 0;
       let atRiskCount = 0;
       const updatedStudents = prev.students.map((s) => {
         const overallSessions = num;
         const missed = Math.max(0, overallSessions - s.attended - (s.excused || 0));
-        const overallRate = overallSessions > 0 ? Math.round((s.attended / overallSessions) * 100) : 0;
-        const isAtRisk = overallSessions > 0 && overallRate < 75;
+        const countable = Math.max(0, overallSessions - (s.excused || 0));
+        const overallRate = countable > 0 ? Math.min(100, Math.round((s.attended / countable) * 100)) : 100;
+        const isAtRisk = countable > 0 && overallRate < 75;
         totalAbsent += missed;
+        totalCountable += countable;
         if (isAtRisk) atRiskCount++;
         return {
           ...s,
@@ -537,13 +537,12 @@ const ReportsManagement = () => {
           overallMissed: missed,
           overallRate,
           isAtRisk,
-          level: overallRate >= 75 ? 'ከፍተኛ' : overallRate >= 50 ? 'መካከለኛ' : 'ዝቅተኛ',
+          level: overallRate >= 85 ? 'በጣም ጥሩ' : overallRate >= 75 ? 'መካከለኛ' : 'ዝቅተኛ',
         };
       });
-      const grandSessions = updatedStudents.length * num;
-      const averageRate = grandSessions > 0
-        ? Math.round((prev.summary.totalAttended / grandSessions) * 100)
-        : 0;
+      const averageRate = totalCountable > 0
+        ? Math.min(100, Math.round((prev.summary.totalAttended / totalCountable) * 100))
+        : 100;
       return {
         ...prev,
         summary: {

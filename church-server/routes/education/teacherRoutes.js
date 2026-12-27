@@ -99,14 +99,12 @@ router.get('/attendance', async (req, res) => {
     if (startDate || endDate) {
       query.date = {};
       if (startDate) {
-        const s = new Date(startDate);
-        s.setHours(0, 0, 0, 0);
-        query.date.$gte = s;
+        const sStr = String(startDate).slice(0, 10);
+        query.date.$gte = new Date(`${sStr}T00:00:00.000+03:00`);
       }
       if (endDate) {
-        const e = new Date(endDate);
-        e.setHours(23, 59, 59, 999);
-        query.date.$lte = e;
+        const eStr = String(endDate).slice(0, 10);
+        query.date.$lte = new Date(`${eStr}T23:59:59.999+03:00`);
       }
     }
 
