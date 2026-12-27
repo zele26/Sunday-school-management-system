@@ -48,16 +48,30 @@ const extractGradeNum = (g) => {
   return m ? m[0] : '';
 };
 
+const getCourseGrades = (c) => {
+  if (!c) return [];
+  const raw = Array.isArray(c.grades) && c.grades.length > 0
+    ? c.grades
+    : c.grade
+    ? [c.grade]
+    : [];
+  return Array.from(new Set(raw.filter(Boolean))).sort((a, b) => {
+    const na = parseInt(extractGradeNum(a) || '999', 10);
+    const nb = parseInt(extractGradeNum(b) || '999', 10);
+    return na - nb;
+  });
+};
+
 const CoursesManagement = () => {
   const [search, setSearch] = useState('');
   const [gradeFilter, setGradeFilter] = useState('all');
 
-  // Single Create / Edit Modal
+  // Single Create / Edit Modal (supports 1 or multiple shared grades!)
   const [showModal, setShowModal] = useState(false);
   const [editingCourse, setEditingCourse] = useState(null);
   const [form, setForm] = useState({
     name: '',
-    grade: 'Grade 1',
+    grades: ['Grade 1'],
     studentType: 'regular',
     teacher: '',
     description: '',
@@ -70,6 +84,7 @@ const CoursesManagement = () => {
   const [bulkGrades, setBulkGrades] = useState([]);
   const [bulkTeacher, setBulkTeacher] = useState('');
   const [bulkAppendGrade, setBulkAppendGrade] = useState(false);
+  const [bulkSharedMode, setBulkSharedMode] = useState(false);
   const [bulkError, setBulkError] = useState('');
 
   // Queries & Mutations
@@ -80,17 +95,19 @@ const CoursesManagement = () => {
   const updateMutation = useUpdateCourse();
   const deleteMutation = useDeleteCourse();
 
-  // Counts per grade for filter pills
+  // Counts per grade for filter pills (a shared course counts in every class it belongs to)
   const gradeCounts = useMemo(() => {
     const counts = { all: courses.length };
     ALL_GRADES.forEach((g) => {
       counts[g] = 0;
     });
     for (const c of courses) {
-      const n = extractGradeNum(c.grade);
-      if (n && counts[`Grade ${n}`] !== undefined) {
-        counts[`Grade ${n}`]++;
-      }
+      const nums = new Set(getCourseGrades(c).map(extractGradeNum).filter(Boolean));
+      nums.forEach((n) => {
+        if (counts[`Grade ${n}`] !== undefined) {
+          counts[`Grade ${n}`]++;
+        }
+      });
     }
     return counts;
   }, [courses]);
@@ -98,11 +115,13 @@ const CoursesManagement = () => {
   const filteredCourses = useMemo(() => {
     const q = search.trim().toLowerCase();
     return courses.filter((c) => {
+      const cGrades = getCourseGrades(c);
       if (gradeFilter !== 'all') {
-        if (extractGradeNum(c.grade) !== extractGradeNum(gradeFilter)) return false;
+        const targetNum = extractGradeNum(gradeFilter);
+        if (!cGrades.some((g) => extractGradeNum(g) === targetNum)) return false;
       }
       if (q) {
-        const hay = `${c.name || ''} ${c.description || ''} ${c.grade || ''} ${c.teacher?.fullName || ''}`.toLowerCase();
+        const hay = `${c.name || ''} ${c.description || ''} ${cGrades.join(' ')} ${c.teacher?.fullName || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -114,7 +133,7 @@ const CoursesManagement = () => {
     setFormError('');
     setForm({
       name: '',
-      grade: gradeFilter !== 'all' ? gradeFilter : 'Grade 1',
+      grades: [gradeFilter !== 'all' ? gradeFilter : 'Grade 1'],
       studentType: 'regular',
       teacher: '',
       description: '',
@@ -125,9 +144,10 @@ const CoursesManagement = () => {
   const openEditModal = (c) => {
     setEditingCourse(c);
     setFormError('');
+    const existingGrades = getCourseGrades(c);
     setForm({
       name: c.name || '',
-      grade: c.grade || 'Grade 1',
+      grades: existingGrades.length > 0 ? existingGrades : ['Grade 1'],
       studentType: c.studentType || 'regular',
       teacher: c.teacher?._id || c.teacher || '',
       description: c.description || '',
@@ -135,11 +155,21 @@ const CoursesManagement = () => {
     setShowModal(true);
   };
 
+  const toggleFormGrade = (g) => {
+    setForm((prev) => {
+      const exists = prev.grades.includes(g);
+      const next = exists ? prev.grades.filter((item) => item !== g) : [...prev.grades, g];
+      next.sort((a, b) => parseInt(extractGradeNum(a) || '999', 10) - parseInt(extractGradeNum(b) || '999', 10));
+      return { ...prev, grades: next };
+    });
+  };
+
   const openBulkModal = () => {
     setBulkNamesText('');
     setBulkGrades(gradeFilter !== 'all' ? [gradeFilter] : []);
     setBulkTeacher('');
     setBulkAppendGrade(false);
+    setBulkSharedMode(false);
     setBulkError('');
     setShowBulkModal(true);
   };
@@ -150,10 +180,15 @@ const CoursesManagement = () => {
       setFormError('እባክዎ የኮርሱን ስም ያስገቡ');
       return;
     }
+    if (form.studentType !== 'distance' && form.grades.length === 0) {
+      setFormError('እባክዎ ቢያንስ አንድ ክፍል ይምረጡ');
+      return;
+    }
     setFormError('');
     const payload = {
       name: form.name.trim(),
-      grade: form.grade,
+      grade: form.grades[0] || 'Grade 1',
+      grades: form.grades,
       studentType: form.studentType,
       teacher: form.teacher || '',
       description: form.description.trim(),
@@ -216,7 +251,8 @@ const CoursesManagement = () => {
         grades: bulkGrades,
         studentType: 'regular',
         teacher: bulkTeacher || '',
-        appendGradeToName: bulkAppendGrade,
+        appendGradeToName: bulkSharedMode ? false : bulkAppendGrade,
+        sharedAcrossGrades: bulkSharedMode,
       },
       {
         onSuccess: () => setShowBulkModal(false),
@@ -226,7 +262,8 @@ const CoursesManagement = () => {
   };
 
   const handleDelete = (c) => {
-    if (!window.confirm(`"${c.name}" (${formatGradeAmharic(c.grade) || ''}) ኮርስን ለመሰረዝ እርግጠኛ ነዎት?`)) return;
+    const gLabel = getCourseGrades(c).map(formatGradeAmharic).join('፣ ');
+    if (!window.confirm(`"${c.name}" (${gLabel}) ኮርስን ለመሰረዝ እርግጠኛ ነዎት?`)) return;
     deleteMutation.mutate(c._id);
   };
 
@@ -255,11 +292,25 @@ const CoursesManagement = () => {
         header: ({ column }) => <DataTableColumnHeader column={column} title="ክፍል" />,
         cell: ({ row }) => {
           const c = row.original;
+          const cGrades = getCourseGrades(c);
           return (
-            <div className="flex items-center gap-1.5">
-              <Badge variant="primary" size="sm">
-                {formatGradeAmharic(c.grade) || 'አጠቃላይ'}
-              </Badge>
+            <div className="flex flex-wrap items-center gap-1">
+              {cGrades.length > 0 ? (
+                cGrades.map((g) => (
+                  <Badge key={g} variant="primary" size="sm">
+                    {formatGradeAmharic(g)}
+                  </Badge>
+                ))
+              ) : (
+                <Badge variant="primary" size="sm">
+                  አጠቃላይ
+                </Badge>
+              )}
+              {cGrades.length > 1 && (
+                <Badge variant="info" size="xs">
+                  🤝 የጋራ
+                </Badge>
+              )}
               {c.studentType === 'distance' && (
                 <Badge variant="gold" size="xs">
                   የርቀት
@@ -437,20 +488,37 @@ const CoursesManagement = () => {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  ክፍል (1ኛ – 12ኛ ክፍል) *
-                </label>
-                <select
-                  value={form.grade}
-                  onChange={(e) => setForm({ ...form, grade: e.target.value })}
-                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-                >
-                  {ALL_GRADES.map((g) => (
-                    <option key={g} value={g}>
-                      {formatGradeAmharic(g)}
-                    </option>
-                  ))}
-                </select>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                    ክፍሎች (1ኛ – 12ኛ ክፍል) *
+                  </label>
+                  <span className="text-[11px] font-bold text-[#1657b8] dark:text-blue-400">
+                    {form.grades.length} ክፍል ተመርጧል
+                  </span>
+                </div>
+                <div className="grid grid-cols-4 gap-1.5 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+                  {ALL_GRADES.map((g) => {
+                    const active = form.grades.includes(g);
+                    return (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => toggleFormGrade(g)}
+                        className={`py-1.5 px-2 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#1657b8] text-white border-[#1657b8] shadow-xs'
+                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-[#1657b8]/50'
+                        }`}
+                      >
+                        {active ? '✓ ' : ''}
+                        {formatGradeAmharic(g)}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5 leading-snug">
+                  💡 1 ወይም ከዚያ በላይ ክፍሎችን መምረጥ ይችላሉ — ለምሳሌ <strong>9ኛ እና 10ኛ ክፍልን</strong> ከመረጡ ይህ ኮርስና በስሩ ያሉ ግብአቶች ለሁለቱም ክፍሎች በጋራ ይታያሉ።
+                </p>
               </div>
 
               <div>
@@ -646,38 +714,79 @@ const CoursesManagement = () => {
                 </div>
               </div>
 
-              {/* Step 3: Optional Teacher & Naming Option */}
-              <div className="grid sm:grid-cols-2 gap-3 items-center">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    መምህር (አማራጭ)
-                  </label>
-                  <select
-                    value={bulkTeacher}
-                    onChange={(e) => setBulkTeacher(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold"
-                  >
-                    <option value="">-- በኋላ ይመደባል --</option>
-                    {teachers.map((t) => {
-                      const val = t.userId?._id || t.userId || t._id;
-                      return (
-                        <option key={t._id} value={val}>
-                          {t.fullName || t.name}
-                        </option>
-                      );
-                    })}
-                  </select>
-                </div>
+              {/* Step 3: Separate vs. Shared Mode + Optional Teacher */}
+              <div className="space-y-3">
+                {bulkGrades.length > 1 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setBulkSharedMode(false)}
+                      className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                        !bulkSharedMode
+                          ? 'bg-blue-50 dark:bg-blue-950/40 border-[#1657b8] ring-1 ring-[#1657b8]/30'
+                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                        🏫 ለእያንዳንዱ ክፍል የተለየ ኮርስ
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        እያንዳንዱ ክፍል የራሱ የተለየ ኮርስና ማቴሪያል ይኖረዋል
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBulkSharedMode(true)}
+                      className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                        bulkSharedMode
+                          ? 'bg-blue-50 dark:bg-blue-950/40 border-[#1657b8] ring-1 ring-[#1657b8]/30'
+                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                        🤝 አንድ የጋራ ኮርስ ለተመረጡት ክፍሎች
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        የተመረጡት ክፍሎች አንድ ኮርስና በስሩ ያሉ ግብአቶችን በጋራ ይጠቀማሉ
+                      </div>
+                    </button>
+                  </div>
+                )}
 
-                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer pt-4">
-                  <input
-                    type="checkbox"
-                    checked={bulkAppendGrade}
-                    onChange={(e) => setBulkAppendGrade(e.target.checked)}
-                    className="w-4 h-4 rounded accent-[#1657b8]"
-                  />
-                  <span>የክፍሉን ስም ከኮርሱ ጎን ጨምር (ምሳሌ፡ ልሳነ ግእዝ (10ኛ ክፍል))</span>
-                </label>
+                <div className="grid sm:grid-cols-2 gap-3 items-center">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      መምህር (አማራጭ)
+                    </label>
+                    <select
+                      value={bulkTeacher}
+                      onChange={(e) => setBulkTeacher(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold"
+                    >
+                      <option value="">-- በኋላ ይመደባል --</option>
+                      {teachers.map((t) => {
+                        const val = t.userId?._id || t.userId || t._id;
+                        return (
+                          <option key={t._id} value={val}>
+                            {t.fullName || t.name}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+
+                  {!bulkSharedMode && (
+                    <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer pt-4">
+                      <input
+                        type="checkbox"
+                        checked={bulkAppendGrade}
+                        onChange={(e) => setBulkAppendGrade(e.target.checked)}
+                        className="w-4 h-4 rounded accent-[#1657b8]"
+                      />
+                      <span>የክፍሉን ስም ከኮርሱ ጎን ጨምር (ምሳሌ፡ ልሳነ ግእዝ (10ኛ ክፍል))</span>
+                    </label>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -685,13 +794,22 @@ const CoursesManagement = () => {
             <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex flex-wrap items-center justify-between gap-3 shrink-0">
               <div className="text-xs font-bold text-slate-600 dark:text-slate-300">
                 {parsedBulkNames.length > 0 && bulkGrades.length > 0 ? (
-                  <span>
-                    {parsedBulkNames.length} ኮርስ × {bulkGrades.length} ክፍል ={' '}
-                    <strong className="text-[#1657b8] dark:text-blue-400">
-                      {parsedBulkNames.length * bulkGrades.length} ኮርሶች
-                    </strong>{' '}
-                    (የነበሩት አይደገሙም)
-                  </span>
+                  bulkSharedMode ? (
+                    <span>
+                      <strong className="text-[#1657b8] dark:text-blue-400">
+                        {parsedBulkNames.length} የጋራ ኮርስ(ሶች)
+                      </strong>{' '}
+                      ለ {bulkGrades.length} ክፍሎች ({bulkGrades.map(formatGradeAmharic).join('፣ ')})
+                    </span>
+                  ) : (
+                    <span>
+                      {parsedBulkNames.length} ኮርስ × {bulkGrades.length} ክፍል ={' '}
+                      <strong className="text-[#1657b8] dark:text-blue-400">
+                        {parsedBulkNames.length * bulkGrades.length} ኮርሶች
+                      </strong>{' '}
+                      (የነበሩት አይደገሙም)
+                    </span>
+                  )
                 ) : (
                   <span className="text-slate-400">ኮርስ እና ክፍሎችን ይምረጡ</span>
                 )}
@@ -726,6 +844,8 @@ const CoursesManagement = () => {
                   <span>
                     {bulkCreateMutation.isPending
                       ? 'በመመደብ ላይ...'
+                      : bulkSharedMode
+                      ? `የጋራ ኮርስ ፍጠር (${parsedBulkNames.length})`
                       : `በብዛት ፍጠር (${parsedBulkNames.length * bulkGrades.length})`}
                   </span>
                 </Button>

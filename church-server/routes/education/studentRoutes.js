@@ -260,7 +260,7 @@ const getStudentCourses = async (req, res) => {
 
     if (normalizedGrade && !isDistance) {
       const gradeCourses = await Course.find({
-        grade: normalizedGrade,
+        $or: [{ grade: normalizedGrade }, { grades: normalizedGrade }],
         studentType: { $ne: 'distance' },
         status: { $in: ['active', 'Active', undefined, null] },
       })

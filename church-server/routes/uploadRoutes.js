@@ -6,10 +6,11 @@ const multer = require('multer');
 const { protect } = require('../middleware/auth');
 const { saveFileToDisk, deleteLocalFileByUrl } = require('../utils/localFileStorage');
 
-// Configure multer for memory storage (25MB max for books, PDFs, audio & video)
+// Configure multer for memory storage (50MB max for books, PDFs, audio & video — matches Nginx client_max_body_size 50M)
+const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 25 * 1024 * 1024 },
+  limits: { fileSize: MAX_UPLOAD_BYTES },
   fileFilter: (req, file, cb) => {
     const allowedTypes = [
       'image/jpeg', 'image/png', 'image/gif', 'image/webp',
@@ -122,6 +123,23 @@ router.post('/receipt', upload.single('file'), async (req, res) => {
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
+});
+
+// Friendly Multer error handler (e.g. file too large or unsupported MIME type)
+router.use((err, req, res, next) => {
+  if (err && err.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).json({
+      success: false,
+      message: 'ፋይሉ ከ50MB በላይ ነው። እባክዎ ከ50MB በታች የሆነ ፋይል ይጫኑ። (File exceeds 50MB limit)',
+    });
+  }
+  if (err) {
+    return res.status(400).json({
+      success: false,
+      message: err.message || 'File upload failed',
+    });
+  }
+  next();
 });
 
 module.exports = router;
