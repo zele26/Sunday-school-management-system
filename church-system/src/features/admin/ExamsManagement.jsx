@@ -509,8 +509,8 @@ const ExamsManagement = () => {
       if (exists) {
         return { ...prev, resourceIds: prev.resourceIds.filter((id) => id !== resId) };
       }
-      if (prev.resourceIds.length >= 5) {
-        toast.info('በአንድ ጊዜ እስከ 5 ማቴሪያሎች ብቻ መምረጥ ይችላሉ');
+      if (prev.resourceIds.length >= 20) {
+        toast.info('በአንድ ጊዜ እስከ 20 ማቴሪያሎች መምረጥ ይችላሉ');
         return prev;
       }
       return { ...prev, resourceIds: [...prev.resourceIds, resId] };
@@ -553,7 +553,8 @@ const ExamsManagement = () => {
       toast.error('እባክዎ ኮርስ ይምረጡ');
       return;
     }
-    if (aiForm.resourceIds.length === 0 && !aiForm.customTopic.trim()) {
+    const useAllScopeResources = aiForm.resourceIds.length === 0 && !aiForm.customTopic.trim() && visibleAiResources.length > 0;
+    if (aiForm.resourceIds.length === 0 && !aiForm.customTopic.trim() && !useAllScopeResources) {
       toast.error('እባክዎ ቢያንስ አንድ ማቴሪያል ይምረጡ ወይም ርዕሰ-ጉዳይ ይጻፉ');
       return;
     }
@@ -564,6 +565,7 @@ const ExamsManagement = () => {
         method: 'POST',
         body: JSON.stringify({
           ...aiForm,
+          useAllScopeResources,
           autoPublish: false, // Always save as Draft first so Admin can review & edit safely
         }),
       });
@@ -1814,15 +1816,35 @@ const ExamsManagement = () => {
               <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
-                    2. AI የሚያነባቸውን ማቴሪያሎች ይምረጡ ({aiForm.resourceIds.length}/5 ተመርጧል)
+                    2. AI የሚያነባቸውን ማቴሪያሎች ይምረጡ ({aiForm.resourceIds.length}/{Math.min(20, visibleAiResources.length || 20)} ተመርጧል)
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowAllAiResources((v) => !v)}
-                    className="text-[11px] font-bold text-[#1657b8] dark:text-blue-400 hover:underline cursor-pointer"
-                  >
-                    {showAllAiResources ? 'የተመረጠውን ክፍል ብቻ አሳይ' : `ሁሉንም ማቴሪያሎች አሳይ (${aiResources.length})`}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {visibleAiResources.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const visibleIds = visibleAiResources.slice(0, 20).map((r) => r._id);
+                          const allSelected = visibleIds.every((id) => aiForm.resourceIds.includes(id));
+                          setAiForm((prev) => ({
+                            ...prev,
+                            resourceIds: allSelected ? [] : visibleIds,
+                          }));
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-[11px] font-extrabold text-[#1657b8] dark:text-blue-300 border border-blue-200 dark:border-blue-800 hover:bg-blue-100 cursor-pointer"
+                      >
+                        {visibleAiResources.slice(0, 20).every((r) => aiForm.resourceIds.includes(r._id))
+                          ? 'ሁሉንም አጽዳ'
+                          : `✅ ሁሉንም ምረጥ (${Math.min(20, visibleAiResources.length)})`}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowAllAiResources((v) => !v)}
+                      className="text-[11px] font-bold text-[#1657b8] dark:text-blue-400 hover:underline cursor-pointer"
+                    >
+                      {showAllAiResources ? 'የተመረጠውን ክፍል ብቻ አሳይ' : `ሁሉንም ማቴሪያሎች አሳይ (${aiResources.length})`}
+                    </button>
+                  </div>
                 </div>
 
                 {loadingAiSources ? (

@@ -406,7 +406,12 @@ exports.bulkCreateResources = async (req, res) => {
           listLines.push(`<i>...እና ሌሎች ${created.length - 15} ግብአቶች</i>`);
         }
 
-        const portalBase = String(process.env.FRONTEND_URL || process.env.WEB_APP_URL || 'https://teklesawiros.org').replace(/\/+$/, '');
+        const portalBase = String(
+          process.env.TELEGRAM_WEBAPP_URL ||
+            process.env.FRONTEND_URL ||
+            process.env.WEB_APP_URL ||
+            'https://teklesawiros-senbet-timhrt-bet-system.duckdns.org'
+        ).replace(/\/+$/, '');
         const resourcesLink = `${portalBase}/dashboard/resources`;
 
         const messageText = [
