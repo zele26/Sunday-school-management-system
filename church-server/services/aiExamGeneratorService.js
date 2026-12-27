@@ -325,7 +325,12 @@ async function generateExamFromResources({
 
   const modelsToTry = Array.from(
     new Set(
-      [process.env.GEMINI_MODEL, 'gemini-2.5-flash', 'gemini-2.0-flash'].filter(Boolean)
+      [
+        process.env.GEMINI_MODEL,
+        'gemini-3.5-flash-lite',
+        'gemini-3.5-flash',
+        'gemini-2.5-flash',
+      ].filter(Boolean)
     )
   );
 
