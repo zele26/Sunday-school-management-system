@@ -1,6 +1,6 @@
 const mongoose = require('mongoose');
 const Attendance = require('../models/education/Attendance');
-const AttendanceSession = require('../models/education/AttendanceSession');
+const ClassSession = require('../models/education/ClassSession');
 const GradeRecord = require('../models/education/GradeRecord');
 const Student = require('../models/Student');
 const Course = require('../models/education/Course');
@@ -313,7 +313,7 @@ exports.getTeacherAnalytics = async (req, res) => {
 exports.getAdminAnalytics = async (req, res) => {
   try {
     // Exclude any records linked to cancelled sessions
-    const cancelledSessions = await AttendanceSession.find({ status: 'cancelled' }).select('_id').lean();
+    const cancelledSessions = await ClassSession.find({ status: 'cancelled' }).select('_id').lean();
     const cancelledSessionIds = cancelledSessions.map((s) => s._id);
     const activeMatch = cancelledSessionIds.length > 0
       ? { sessionId: { $nin: cancelledSessionIds } }

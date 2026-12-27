@@ -3380,57 +3380,72 @@ const recordAttendanceFromQr = async ({
       teacherUser = await User.findOne({ telegramChatId: String(teacherTelegramId) }).catch(() => null);
     }
 
-    // 2. Resolve Student by ID, Student ID, Registration Number, Phone, or Name
-    const queryOr = [
-      { studentId: cleanInput },
-      { studentId: cleanInput.toUpperCase() },
-      { registrationNumber: cleanInput },
-      { registrationNumber: cleanInput.toUpperCase() },
-      { studentPhone: cleanInput },
-      { contactPhone: cleanInput },
-      { phone: cleanInput },
-    ];
+    const escapeRx = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const getEthDateStr = (input) => {
+      if (typeof input === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.trim())) return input.trim();
+      const d = input ? new Date(input) : new Date();
+      if (Number.isNaN(d.getTime())) return new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10);
+      return new Date(d.getTime() + 3 * 3600000).toISOString().slice(0, 10);
+    };
 
-    if (mongoose.Types.ObjectId.isValid(cleanInput)) {
-      queryOr.push({ _id: new mongoose.Types.ObjectId(cleanInput) });
-      queryOr.push({ userId: new mongoose.Types.ObjectId(cleanInput) });
-    }
-
-    // Name search if cleanInput contains letters
-    if (cleanInput.length >= 2 && !/^\d+$/.test(cleanInput)) {
-      const parts = cleanInput.split(/\s+/).filter(Boolean);
-      if (parts.length >= 2) {
-        queryOr.push({
-          firstName: { $regex: new RegExp(`^${parts[0]}`, 'i') },
-          lastName: { $regex: new RegExp(`^${parts[parts.length - 1]}`, 'i') },
-        });
-      }
-      queryOr.push({ firstName: { $regex: new RegExp(`^${cleanInput}$`, 'i') } });
-      queryOr.push({ lastName: { $regex: new RegExp(`^${cleanInput}$`, 'i') } });
-      queryOr.push({ christianName: { $regex: new RegExp(`^${cleanInput}$`, 'i') } });
-    }
-
-    // Also extract student ID if URL was passed from QR scanner (e.g. /verify-certificate?id=STU-001)
+    // 2. Resolve Student by strict tiered priority: exact ID -> registration/ObjectId -> phone -> name
+    let extractedId = cleanInput;
     if (cleanInput.includes('id=')) {
       try {
         const urlParams = new URLSearchParams(cleanInput.split('?')[1]);
         const idFromUrl = urlParams.get('id');
-        if (idFromUrl) {
-          queryOr.push({ studentId: idFromUrl });
-          queryOr.push({ studentId: idFromUrl.toUpperCase() });
-        }
+        if (idFromUrl) extractedId = idFromUrl.trim();
       } catch (e) {}
     }
 
-    let student = await Student.findOne({ $or: queryOr }).populate('teacher', 'fullName email phone');
+    let student = await Student.findOne({
+      $or: [
+        { studentId: extractedId },
+        { studentId: extractedId.toUpperCase() },
+        { registrationNumber: extractedId },
+        { registrationNumber: extractedId.toUpperCase() },
+        ...(mongoose.Types.ObjectId.isValid(extractedId)
+          ? [{ _id: new mongoose.Types.ObjectId(extractedId) }, { userId: new mongoose.Types.ObjectId(extractedId) }]
+          : []),
+      ],
+    }).populate('teacher', 'fullName email phone');
+
+    if (!student) {
+      student = await Student.findOne({
+        $or: [
+          { studentPhone: cleanInput },
+          { contactPhone: cleanInput },
+          { phone: cleanInput },
+        ],
+      }).populate('teacher', 'fullName email phone');
+    }
+
+    // Name search if cleanInput contains letters
+    if (!student && cleanInput.length >= 2 && !/^\+?\d+$/.test(cleanInput)) {
+      const safeClean = escapeRx(cleanInput);
+      const parts = cleanInput.split(/\s+/).filter(Boolean).map(escapeRx);
+      const nameOr = [
+        { firstName: { $regex: new RegExp(`^${safeClean}$`, 'i') } },
+        { lastName: { $regex: new RegExp(`^${safeClean}$`, 'i') } },
+        { christianName: { $regex: new RegExp(`^${safeClean}$`, 'i') } },
+      ];
+      if (parts.length >= 2) {
+        nameOr.unshift(
+          { firstName: { $regex: new RegExp(`^${parts[0]}`, 'i') }, middleName: { $regex: new RegExp(`^${parts[1]}`, 'i') } },
+          { firstName: { $regex: new RegExp(`^${parts[0]}`, 'i') }, lastName: { $regex: new RegExp(`^${parts[parts.length - 1]}`, 'i') } }
+        );
+      }
+      student = await Student.findOne({ $or: nameOr }).populate('teacher', 'fullName email phone');
+    }
 
     // Fallback search in User schema if not found in Student schema
     if (!student) {
+      const safeClean = escapeRx(cleanInput);
       const userMatch = await User.findOne({
         $or: [
           { phone: cleanInput },
           { email: cleanInput },
-          ...(cleanInput.length >= 2 && !/^\d+$/.test(cleanInput) ? [{ fullName: { $regex: new RegExp(cleanInput, 'i') } }] : []),
+          ...(cleanInput.length >= 2 && !/^\+?\d+$/.test(cleanInput) ? [{ fullName: { $regex: new RegExp(safeClean, 'i') } }] : []),
           ...(mongoose.Types.ObjectId.isValid(cleanInput) ? [{ _id: new mongoose.Types.ObjectId(cleanInput) }] : []),
         ]
       });
@@ -3442,7 +3457,7 @@ const recordAttendanceFromQr = async ({
             _id: userMatch._id,
             firstName: userMatch.fullName?.split(' ')[0] || userMatch.fullName || 'ተማሪ',
             lastName: userMatch.fullName?.split(' ').slice(1).join(' ') || '',
-            studentId: userMatch.studentProfileId || 'STU-USER',
+            studentId: userMatch.studentId || userMatch.studentProfileId || 'STU-USER',
             grade: userMatch.grade || 'መደበኛ',
             shift: userMatch.shift || 'weekend',
             studentPhone: userMatch.phone,
@@ -3462,9 +3477,10 @@ const recordAttendanceFromQr = async ({
       targetSession = await ClassSession.findById(sessionId).catch(() => null);
     }
     if (!targetSession && session && session !== 'Regular') {
-      const dateStr = date ? new Date(date).toISOString().split('T')[0] : new Date().toISOString().split('T')[0];
+      const dateStr = getEthDateStr(date);
       targetSession = await ClassSession.findOne({
         sessionDate: dateStr,
+        status: { $ne: 'cancelled' },
         $or: [
           { title: session },
           { grade: session },
@@ -3479,11 +3495,11 @@ const recordAttendanceFromQr = async ({
     else if (sLower === 'absent' || sLower === 'አልተገኘም') normalizedStatus = 'Absent';
     else if (sLower === 'excused' || sLower === 'ፈቃድ') normalizedStatus = 'Excused';
 
-    // 5. Date normalizer
-    const targetDate = date ? new Date(date) : (targetSession ? new Date(targetSession.sessionDate) : new Date());
-    targetDate.setHours(0, 0, 0, 0);
-    const targetDateEnd = new Date(targetDate);
-    targetDateEnd.setHours(23, 59, 59, 999);
+    // 5. Canonical Ethiopian UTC+3 Date Normalizer (immune to server OS timezone)
+    const canonicalDateStr = targetSession?.sessionDate || getEthDateStr(date);
+    const targetDate = new Date(`${canonicalDateStr}T00:00:00.000+03:00`);
+    const targetDateEnd = new Date(`${canonicalDateStr}T23:59:59.999+03:00`);
+    const canonicalNoonDate = new Date(`${canonicalDateStr}T12:00:00.000Z`);
 
     let attRecord = null;
     if (targetSession) {
@@ -3502,10 +3518,12 @@ const recordAttendanceFromQr = async ({
 
     const teacherName = teacherUser?.fullName || 'መምህር';
     const sessionLabel = targetSession ? (targetSession.title || targetSession.grade) : (session || 'Regular');
+    const studentFullName = [student.firstName, student.middleName, student.lastName].filter(Boolean).join(' ').trim();
 
     if (attRecord) {
       attRecord.status = normalizedStatus;
       attRecord.checkInTime = new Date();
+      attRecord.date = canonicalNoonDate;
       if (targetSession) {
         attRecord.sessionId = targetSession._id;
         attRecord.session = sessionLabel;
@@ -3524,12 +3542,12 @@ const recordAttendanceFromQr = async ({
         sessionId: targetSession ? targetSession._id : null,
         session: sessionLabel,
         student: student._id,
-        studentName: `${student.firstName} ${student.lastName}`.trim(),
+        studentName: studentFullName,
         grade: student.grade || student.batch || targetSession?.grade || 'Grade 7',
         studentType: student.studentType || 'regular',
         shift: student.shift || targetSession?.shift || '',
         status: normalizedStatus,
-        date: targetSession ? new Date(targetSession.sessionDate) : targetDate,
+        date: canonicalNoonDate,
         checkInTime: new Date(),
         scanMethod: 'manual_override',
         course: courseId || targetSession?.course || null,
@@ -3566,13 +3584,17 @@ const recordAttendanceFromQr = async ({
       await targetSession.save().catch(() => {});
     }
 
-    // Calculate updated attendance rate
-    const totalCount = await Attendance.countDocuments({ student: student._id }).catch(() => 1);
-    const presentCount = await Attendance.countDocuments({
-      student: student._id,
-      status: { $in: ['Present', 'present', 'Late', 'late'] },
-    }).catch(() => 1);
-    const attendanceRate = totalCount > 0 ? Math.round((presentCount / totalCount) * 100) : 100;
+    // Calculate updated attendance rate (excluding cancelled sessions & not penalizing Excused leave)
+    const studentHistory = await Attendance.find({ student: student._id })
+      .select('status sessionId')
+      .populate('sessionId', 'status')
+      .lean()
+      .catch(() => []);
+    const activeHistory = studentHistory.filter((r) => !(r.sessionId && r.sessionId.status === 'cancelled'));
+    const presentCount = activeHistory.filter((r) => ['Present', 'present', 'Late', 'late'].includes(r.status)).length;
+    const absentCount = activeHistory.filter((r) => ['Absent', 'absent'].includes(r.status)).length;
+    const countable = presentCount + absentCount;
+    const attendanceRate = countable > 0 ? Math.round((presentCount / countable) * 100) : 100;
 
     // Send instant Telegram notification to the student if they have telegramChatId
     if (student.telegramChatId && botInstance) {

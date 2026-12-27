@@ -337,14 +337,12 @@ router.post('/scan', authorize('admin', 'teacher'), async (req, res) => {
       }
     }
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
+    const { start: todayStart, end: todayEnd, dateStr: todayDateStr } = getEatDayRange();
+    const canonicalToday = new Date(`${todayDateStr}T12:00:00.000Z`);
 
     const alreadyMarked = await Attendance.findOne({
       student: student._id,
-      date: { $gte: today, $lt: tomorrow },
+      date: { $gte: todayStart, $lte: todayEnd },
       ...(courseId ? { course: courseId } : {}),
     });
     if (alreadyMarked) {
@@ -386,7 +384,7 @@ router.post('/scan', authorize('admin', 'teacher'), async (req, res) => {
         courseName,
         teacher,
         teacherName,
-        date: today,
+        date: canonicalToday,
         checkInTime: new Date(),
         status: forcedStatus || 'Present',
         recordedBy: req.user._id,
@@ -1636,10 +1634,8 @@ router.post('/bulk', authorize('admin', 'teacher'), async (req, res) => {
       return res.status(400).json({ success: false, message: 'Student records or IDs array is required' });
     }
 
-    const attendanceDate = date ? new Date(date) : new Date();
-    attendanceDate.setHours(0, 0, 0, 0);
-    const nextDay = new Date(attendanceDate);
-    nextDay.setDate(nextDay.getDate() + 1);
+    const { start: dayStart, end: dayEnd, dateStr: canonicalDateStr } = getEatDayRange(date);
+    const canonicalDate = new Date(`${canonicalDateStr}T12:00:00.000Z`);
 
     let courseName = '';
     let teacher = null;
@@ -1672,7 +1668,7 @@ router.post('/bulk', authorize('admin', 'teacher'), async (req, res) => {
 
         const existing = await Attendance.findOne({
           student: student._id,
-          date: { $gte: attendanceDate, $lt: nextDay },
+          date: { $gte: dayStart, $lte: dayEnd },
           ...(courseId ? { course: courseId } : {}),
         });
 
@@ -1688,7 +1684,7 @@ router.post('/bulk', authorize('admin', 'teacher'), async (req, res) => {
           await Attendance.deleteMany({
             _id: { $ne: existing._id },
             student: student._id,
-            date: { $gte: attendanceDate, $lt: nextDay },
+            date: { $gte: dayStart, $lte: dayEnd },
             ...(courseId ? { course: courseId } : {}),
           }).catch(() => {});
 
@@ -1709,7 +1705,7 @@ router.post('/bulk', authorize('admin', 'teacher'), async (req, res) => {
             courseName,
             teacher,
             teacherName,
-            date: attendanceDate,
+            date: canonicalDate,
             checkInTime: new Date(),
             status: targetStatus,
             excuseReason: targetReason,
@@ -1720,7 +1716,7 @@ router.post('/bulk', authorize('admin', 'teacher'), async (req, res) => {
           await Attendance.deleteMany({
             _id: { $ne: created._id },
             student: student._id,
-            date: { $gte: attendanceDate, $lt: nextDay },
+            date: { $gte: dayStart, $lte: dayEnd },
             ...(courseId ? { course: courseId } : {}),
           }).catch(() => {});
 

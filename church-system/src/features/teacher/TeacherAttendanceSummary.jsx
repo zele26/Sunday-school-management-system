@@ -96,20 +96,21 @@ const TeacherAttendanceSummary = () => {
 
   const handleExportCSV = () => {
     if (!summary || !filteredStudents.length) return;
+    const csvCell = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
     const headers = ['ተማሪ', 'መለያ ቁጥር', 'ተገኝቷል', 'ዘግይቷል', 'በፈቃድ', 'አልተገኘም', 'ጠቅላላ ክፍለ-ጊዜ', 'ምጣኔ (%)'];
     const rows = filteredStudents.map((s) =>
       [
-        `"${s.studentName || ''}"`,
-        `"${s.studentCode || '-'}"`,
+        csvCell(s.studentName || ''),
+        csvCell(s.studentCode || '-'),
         s.present ?? s.attended ?? 0,
         s.late ?? 0,
         s.excused ?? 0,
         s.absent ?? 0,
         s.totalClasses ?? 0,
-        s.attendanceRate !== null && s.attendanceRate !== undefined ? `${s.attendanceRate}%` : '-',
+        csvCell(s.attendanceRate !== null && s.attendanceRate !== undefined ? `${s.attendanceRate}%` : '-'),
       ].join(',')
     );
-    const blob = new Blob(['\uFEFF' + [headers.join(','), ...rows].join('\n')], {
+    const blob = new Blob(['\uFEFF' + [headers.map(csvCell).join(','), ...rows].join('\n')], {
       type: 'text/csv;charset=utf-8;',
     });
     const url = URL.createObjectURL(blob);
