@@ -63,7 +63,11 @@ const StudentTakeExam = () => {
 
   // Exam runner state
   const [hasStarted, setHasStarted] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [hasRestoredDraft, setHasRestoredDraft] = useState(false);
+  const [honorPledgeChecked, setHonorPledgeChecked] = useState(false);
+  const [tabSwitchCount, setTabSwitchCount] = useState(0);
+  const [copyAttempts, setCopyAttempts] = useState(0);
   const [answers, setAnswers] = useState({});
   const [flagged, setFlagged] = useState({}); // { [questionId]: true }
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -77,16 +81,27 @@ const StudentTakeExam = () => {
   const [error, setError] = useState('');
   const [resultData, setResultData] = useState(null);
 
-  // Timer state (only ticks after student clicks Start!)
+  // Timer & integrity refs (timer only ticks after student clicks Start!)
   const [secondsLeft, setSecondsLeft] = useState(null);
   const secondsLeftRef = useRef(null);
   const startedAtRef = useRef(Date.now());
   const autoSubmittedRef = useRef(false);
   const twoMinWarnedRef = useRef(false);
+  const lastTabSwitchAtRef = useRef(0);
+  const tabSwitchCountRef = useRef(0);
+  const copyAttemptsRef = useRef(0);
 
   useEffect(() => {
     secondsLeftRef.current = secondsLeft;
   }, [secondsLeft]);
+
+  useEffect(() => {
+    tabSwitchCountRef.current = tabSwitchCount;
+  }, [tabSwitchCount]);
+
+  useEffect(() => {
+    copyAttemptsRef.current = copyAttempts;
+  }, [copyAttempts]);
 
   const loadQuiz = useCallback(async () => {
     setLoading(true);
@@ -109,40 +124,52 @@ const StudentTakeExam = () => {
         maxAttempts: Math.max(1, Number(data.maxAttempts) || 1),
       });
 
-      // Check for saved local draft so students never lose progress on refresh
+      // Check for active server session OR saved local draft so students never lose progress (and can't reset timer)
       const draft = getSavedExamDraft(quizId);
       const validIds = new Set(qList.map((q) => String(q._id)));
+      const serverSession = data.activeSession || null;
 
-      if (draft && draft.started) {
+      if ((draft && draft.started) || serverSession) {
         const restoredAnswers = {};
-        for (const [k, v] of Object.entries(draft.answers || {})) {
+        for (const [k, v] of Object.entries(draft?.answers || {})) {
           if (validIds.has(String(k))) restoredAnswers[k] = v;
         }
         const restoredFlags = {};
-        for (const [k, v] of Object.entries(draft.flagged || {})) {
+        for (const [k, v] of Object.entries(draft?.flagged || {})) {
           if (validIds.has(String(k)) && v) restoredFlags[k] = true;
         }
         setAnswers(restoredAnswers);
         setFlagged(restoredFlags);
+        setTabSwitchCount(Number(draft?.tabSwitchCount) || 0);
+        setCopyAttempts(Number(draft?.copyAttempts) || 0);
+        setHonorPledgeChecked(true);
         setCurrentIndex(
-          Math.min(Math.max(0, Number(draft.currentIndex) || 0), Math.max(0, qList.length - 1))
+          Math.min(Math.max(0, Number(draft?.currentIndex) || 0), Math.max(0, qList.length - 1))
         );
-        setHasRestoredDraft(true);
+        setHasRestoredDraft(Boolean(draft?.started));
         setHasStarted(true);
-        startedAtRef.current = draft.startedAt || Date.now();
+        startedAtRef.current = serverSession?.startedAt
+          ? new Date(serverSession.startedAt).getTime()
+          : draft?.startedAt || Date.now();
+
         if (data.quiz?.duration > 0) {
           const fallbackSec = Math.round(data.quiz.duration * 60);
-          const restoredSec =
-            typeof draft.secondsLeft === 'number' && draft.secondsLeft > 0
-              ? Math.min(fallbackSec, draft.secondsLeft)
-              : fallbackSec;
-          setSecondsLeft(restoredSec);
+          if (serverSession && typeof serverSession.remainingSeconds === 'number') {
+            setSecondsLeft(Math.max(0, serverSession.remainingSeconds));
+          } else if (typeof draft?.secondsLeft === 'number' && draft.secondsLeft > 0) {
+            setSecondsLeft(Math.min(fallbackSec, draft.secondsLeft));
+          } else {
+            setSecondsLeft(fallbackSec);
+          }
         } else {
           setSecondsLeft(null);
         }
       } else {
         setAnswers({});
         setFlagged({});
+        setTabSwitchCount(0);
+        setCopyAttempts(0);
+        setHonorPledgeChecked(data.quiz?.requireHonorPledge === false);
         setCurrentIndex(0);
         setHasRestoredDraft(false);
         setHasStarted(false);
@@ -159,21 +186,46 @@ const StudentTakeExam = () => {
     loadQuiz();
   }, [loadQuiz]);
 
-  const handleStartExam = () => {
-    startedAtRef.current = Date.now();
+  const handleStartExam = async () => {
+    if (quiz?.requireHonorPledge !== false && !honorPledgeChecked) {
+      toast.info('✝️ እባክዎ መጀመሪያ የታማኝነት ቃል ኪዳኑን ምልክት ያድርጉ');
+      return;
+    }
+    setStarting(true);
+    let serverStartedAt = Date.now();
+    let serverRemaining = secondsLeft;
+    try {
+      const res = await apiFetch(`/api/quizzes/${quizId}/start`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.startedAt) {
+        serverStartedAt = new Date(data.startedAt).getTime();
+        if (typeof data.remainingSeconds === 'number') {
+          serverRemaining = Math.max(0, data.remainingSeconds);
+          setSecondsLeft(serverRemaining);
+        }
+      }
+    } catch {
+      // Fall back gracefully if offline blip occurs during start
+    } finally {
+      setStarting(false);
+    }
+
+    startedAtRef.current = serverStartedAt;
     setHasStarted(true);
     saveExamDraft(quizId, {
       started: true,
-      startedAt: startedAtRef.current,
+      startedAt: serverStartedAt,
       answers,
       flagged,
+      tabSwitchCount: 0,
+      copyAttempts: 0,
       currentIndex: 0,
-      secondsLeft,
+      secondsLeft: serverRemaining,
     });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // Auto-save draft whenever answers, flags, or position change (and periodically while timed)
+  // Auto-save draft whenever answers, flags, integrity counts, or position change
   useEffect(() => {
     if (!hasStarted || resultData || loading || !quiz) return;
     saveExamDraft(quizId, {
@@ -181,11 +233,13 @@ const StudentTakeExam = () => {
       startedAt: startedAtRef.current,
       answers,
       flagged,
+      tabSwitchCount,
+      copyAttempts,
       currentIndex,
       secondsLeft: secondsLeftRef.current,
     });
     setLastSavedText('ተቀምጧል');
-  }, [answers, flagged, currentIndex, hasStarted, resultData, loading, quiz, quizId]);
+  }, [answers, flagged, tabSwitchCount, copyAttempts, currentIndex, hasStarted, resultData, loading, quiz, quizId]);
 
   useEffect(() => {
     if (!hasStarted || resultData || loading || !quiz || secondsLeft === null) return undefined;
@@ -195,6 +249,8 @@ const StudentTakeExam = () => {
         startedAt: startedAtRef.current,
         answers,
         flagged,
+        tabSwitchCount: tabSwitchCountRef.current,
+        copyAttempts: copyAttemptsRef.current,
         currentIndex,
         secondsLeft,
       });
@@ -213,7 +269,7 @@ const StudentTakeExam = () => {
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [hasStarted, resultData]);
 
-  const handleSubmit = useCallback(async () => {
+  const handleSubmit = useCallback(async (autoSubmittedReason = '') => {
     if (submitting || resultData) return;
     setSubmitting(true);
     setShowConfirm(false);
@@ -227,7 +283,14 @@ const StudentTakeExam = () => {
     try {
       const res = await apiFetch(`/api/quizzes/${quizId}/submit`, {
         method: 'POST',
-        body: JSON.stringify({ answers: answerArray, timeSpentSeconds }),
+        body: JSON.stringify({
+          answers: answerArray,
+          timeSpentSeconds,
+          tabSwitchCount: tabSwitchCountRef.current,
+          copyAttempts: copyAttemptsRef.current,
+          honorPledgeAccepted: Boolean(honorPledgeChecked),
+          autoSubmittedReason: typeof autoSubmittedReason === 'string' ? autoSubmittedReason : '',
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
@@ -257,7 +320,44 @@ const StudentTakeExam = () => {
     } finally {
       setSubmitting(false);
     }
-  }, [submitting, resultData, questions, answers, quizId]);
+  }, [submitting, resultData, questions, answers, quizId, honorPledgeChecked]);
+
+  // Balanced Integrity: gentle tab-switch awareness (logs silently for teacher; auto-submits only if Strict Mode is ON)
+  useEffect(() => {
+    if (!hasStarted || resultData || loading || !quiz) return undefined;
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'hidden') return;
+      const now = Date.now();
+      // 2-second debounce so quick OS gestures don't double-count
+      if (now - lastTabSwitchAtRef.current < 2000) return;
+      lastTabSwitchAtRef.current = now;
+
+      const nextCount = tabSwitchCountRef.current + 1;
+      tabSwitchCountRef.current = nextCount;
+      setTabSwitchCount(nextCount);
+
+      const strict = Boolean(quiz.strictMode);
+      const maxSwitches = Math.max(1, Number(quiz.maxTabSwitches) || 3);
+
+      if (strict) {
+        if (nextCount >= maxSwitches && !autoSubmittedRef.current) {
+          autoSubmittedRef.current = true;
+          toast.error(`🛡️ ከፈተናው ገጽ ${maxSwitches} ጊዜ ስለወጡ ፈተናው በራስ-ሰር ገብቷል።`);
+          handleSubmit('tab_switches');
+        } else {
+          toast.warning(
+            `⚠️ ከፈተናው ገጽ ወጥተዋል (${nextCount}/${maxSwitches}) — እባክዎ በፈተናው ገጽ ላይ ይቆዩ!`
+          );
+        }
+      } else if (nextCount <= 2) {
+        toast.info('🙏 እባክዎ ከፈተናው ገጽ አይውጡ — ታማኝነት የመንፈሳዊ ትምህርት መሠረት ነው።');
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [hasStarted, resultData, loading, quiz, handleSubmit]);
 
   // Live countdown timer (only runs after Start!)
   useEffect(() => {
@@ -272,7 +372,7 @@ const StudentTakeExam = () => {
       if (!autoSubmittedRef.current) {
         autoSubmittedRef.current = true;
         toast.info('⏰ ሰዓቱ ስላለቀ ፈተናው በራስ-ሰር እየገባ ነው...');
-        handleSubmit();
+        handleSubmit('timeout');
       }
       return undefined;
     }
@@ -588,8 +688,39 @@ const StudentTakeExam = () => {
                     • ሙከራ፦ <strong>#{attemptMeta.attemptsUsed + 1}</strong> ከ <strong>{attemptMeta.maxAttempts}</strong>።
                   </li>
                 )}
+                {quiz.strictMode && (
+                  <li className="text-amber-800 dark:text-amber-300 font-bold">
+                    • 🛡️ ጥብቅ ሁነታ ነቅቷል — ከፈተናው ገጽ ከ{quiz.maxTabSwitches || 3} ጊዜ በላይ ከወጡ ፈተናው በራስ-ሰር ይገባል።
+                  </li>
+                )}
               </ul>
             </div>
+
+            {/* 1-Tap Spiritual Honor Pledge */}
+            {quiz.requireHonorPledge !== false && (
+              <label
+                className={`flex items-start gap-3 p-4 rounded-2xl border-2 transition-all cursor-pointer ${
+                  honorPledgeChecked
+                    ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-400 dark:border-emerald-700'
+                    : 'bg-amber-50/70 dark:bg-amber-950/25 border-amber-300 dark:border-amber-800 hover:border-amber-400'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={honorPledgeChecked}
+                  onChange={(e) => setHonorPledgeChecked(e.target.checked)}
+                  className="mt-0.5 w-5 h-5 rounded accent-emerald-600 shrink-0 cursor-pointer"
+                />
+                <div className="space-y-0.5">
+                  <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
+                    ✝️ የታማኝነት ቃል ኪዳን (Honor Pledge)
+                  </p>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    ይህን ፈተና በታማኝነት፣ ያለ ማጭበርበር እና በራሴ እውቀት ብቻ ለመሥራት ቃል እገባለሁ።
+                  </p>
+                </div>
+              </label>
+            )}
 
             {/* Big Start Button */}
             <div className="flex flex-col sm:flex-row items-center justify-end gap-2.5 pt-1">
@@ -602,10 +733,15 @@ const StudentTakeExam = () => {
               <button
                 type="button"
                 onClick={handleStartExam}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-7 py-3.5 rounded-xl bg-[#1657b8] hover:bg-[#124796] text-white text-sm font-black shadow-md transition-all cursor-pointer"
+                disabled={starting || (quiz.requireHonorPledge !== false && !honorPledgeChecked)}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-7 py-3.5 rounded-xl bg-[#1657b8] hover:bg-[#124796] disabled:opacity-50 text-white text-sm font-black shadow-md transition-all cursor-pointer"
               >
-                <Play className="w-4 h-4 fill-current" />
-                ፈተናውን ጀምር (Start Exam)
+                {starting ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Play className="w-4 h-4 fill-current" />
+                )}
+                {starting ? 'በመጀመር ላይ...' : 'ፈተናውን ጀምር (Start Exam)'}
               </button>
             </div>
           </div>
@@ -643,7 +779,17 @@ const StudentTakeExam = () => {
                 </Badge>
               )}
             </div>
-            <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white leading-relaxed">
+            <h3
+              onCopy={(e) => {
+                e.preventDefault();
+                setCopyAttempts((c) => c + 1);
+                toast.info('🙏 የፈተና ጥያቄዎችን መገልበጥ አይፈቀድም።');
+              }}
+              onContextMenu={(e) => {
+                if (quiz?.strictMode) e.preventDefault();
+              }}
+              className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white leading-relaxed select-none"
+            >
               {q.text}
             </h3>
           </div>
@@ -1074,7 +1220,7 @@ const StudentTakeExam = () => {
               <button
                 type="button"
                 disabled={submitting}
-                onClick={handleSubmit}
+                onClick={() => handleSubmit('')}
                 className="flex-1 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-sm"
               >
                 {submitting ? (

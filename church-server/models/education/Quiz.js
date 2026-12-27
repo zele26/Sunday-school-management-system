@@ -30,6 +30,10 @@ const quizSchema = new mongoose.Schema({
   passingMark: { type: Number, default: 50 }, // percentage (0-100)
   maxAttempts: { type: Number, default: 1 },
   randomQuestions: { type: Boolean, default: false },
+  shuffleOptions: { type: Boolean, default: true },
+  requireHonorPledge: { type: Boolean, default: true },
+  strictMode: { type: Boolean, default: false },
+  maxTabSwitches: { type: Number, default: 3, min: 1, max: 20 },
   showAnswersAfterSubmit: { type: Boolean, default: true },
   published: { type: Boolean, default: true },
   notifiedTelegram: { type: Boolean, default: false },

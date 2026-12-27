@@ -20,6 +20,12 @@ const examResultSchema = new mongoose.Schema({
   attemptNumber: { type: Number, default: 1, min: 1 },
   timeSpentSeconds: { type: Number, default: 0, min: 0 },
   needsManualGrading: { type: Boolean, default: false },
+  // Balanced exam integrity telemetry (quietly visible to teachers in Results)
+  tabSwitchCount: { type: Number, default: 0, min: 0 },
+  copyAttempts: { type: Number, default: 0, min: 0 },
+  honorPledgeAccepted: { type: Boolean, default: false },
+  autoSubmittedReason: { type: String, enum: ['', 'timeout', 'tab_switches'], default: '' },
+  serverTimeExceeded: { type: Boolean, default: false },
   submittedAt: { type: Date, default: Date.now },
   gradedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, // if manually graded
 }, {
