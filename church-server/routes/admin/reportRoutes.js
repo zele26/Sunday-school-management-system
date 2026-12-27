@@ -185,9 +185,6 @@ router.get('/overview', async (req, res) => {
     }
 
     const shiftFilter = buildShiftFilter(shift);
-    if (shiftFilter) {
-      andConditions.push({ shift: shiftFilter });
-    }
 
     if (grade && grade !== 'all') {
       const gradeRegex = buildGradeRegex(grade);
@@ -195,8 +192,6 @@ router.get('/overview', async (req, res) => {
         andConditions.push({ $or: [{ grade: gradeRegex }, { batch: gradeRegex }] });
       }
     }
-
-    const query = andConditions.length > 0 ? { $and: andConditions } : {};
 
     const studentCountQuery = {};
     if (studentType && studentType !== 'all') {
@@ -213,14 +208,24 @@ router.get('/overview', async (req, res) => {
       studentCountQuery.shift = shiftFilter;
     }
 
-    const [rawRecords, totalRegisteredStudents] = await Promise.all([
-      Attendance.find(query)
-        .populate('student', 'firstName middleName lastName studentId grade batch studentType shift studentPhone contactPhone telegramChatId')
-        .populate('course', 'name code')
-        .sort({ date: -1, checkInTime: -1 })
-        .lean(),
-      Student.countDocuments(studentCountQuery),
-    ]);
+    // When filtering by shift, scope by students CURRENTLY in that shift so students who
+    // transferred shifts (e.g. Night -> Weekend) keep their prior-shift attendance history!
+    let totalRegisteredStudents = 0;
+    if (shiftFilter) {
+      const matchingStudents = await Student.find(studentCountQuery).select('_id').lean();
+      totalRegisteredStudents = matchingStudents.length;
+      andConditions.push({ student: { $in: matchingStudents.map((s) => s._id) } });
+    } else {
+      totalRegisteredStudents = await Student.countDocuments(studentCountQuery);
+    }
+
+    const query = andConditions.length > 0 ? { $and: andConditions } : {};
+
+    const rawRecords = await Attendance.find(query)
+      .populate('student', 'firstName middleName lastName studentId grade batch studentType shift studentPhone contactPhone telegramChatId')
+      .populate('course', 'name code')
+      .sort({ date: -1, checkInTime: -1 })
+      .lean();
 
     const hydratedRecords = await filterAndHydrateValidRecords(rawRecords, { requireActiveStudent: true });
     const records = deduplicateAttendanceRecords(hydratedRecords);
@@ -325,10 +330,16 @@ router.get('/overview', async (req, res) => {
             excused: 0,
             absent: 0,
             total: 0,
+            otherShiftTotal: 0,
           });
         }
         const sEntry = studentMap.get(sId);
         sEntry.total++;
+        const stuIsNight = /night|ማታ/i.test(String(sObj?.shift || ''));
+        const recIsNight = /night|ማታ/i.test(String(r.shift || r.sessionId?.shift || sObj?.shift || ''));
+        if (stuIsNight !== recIsNight) {
+          sEntry.otherShiftTotal++;
+        }
         if (st === 'Present') sEntry.present++;
         else if (st === 'Late') sEntry.late++;
         else if (st === 'Excused') sEntry.excused++;
@@ -391,6 +402,7 @@ router.get('/overview', async (req, res) => {
         attended,
         effectiveRate: rate,
         rate,
+        hasShiftTransferHistory: (s.otherShiftTotal || 0) > 0,
       };
     });
 
@@ -696,9 +708,11 @@ router.get('/grade/:grade', async (req, res) => {
       sessionDateQuery = { sessionDate: { $lte: endDate } };
     }
 
-    // 5. Query ClassSessions held for THIS grade / shift / date range FIRST
-    // IMPORTANT: Only include combined sessions if they target this grade or target ALL grades!
-    const sessionQuery = {
+    // 5. Query ALL valid ClassSessions held for THIS grade in the date range (across shifts)
+    //    - selectedShiftSessions drives summary.totalSessions & data.sessions (never inflated by other shift!)
+    //    - allGradeValidSessionMap scopes each student's attendance so shift-transfer students (e.g. Night -> Weekend)
+    //      keep their full Grade attendance history across both shifts instead of resetting to 100%!
+    const allGradeSessionQuery = {
       $or: [
         { grade: gradeRegex },
         { targetGrades: gradeRegex },
@@ -720,22 +734,21 @@ router.get('/grade/:grade', async (req, res) => {
     const isFilteringNight = Boolean(sNorm && (sNorm === 'night' || sNorm === 'የማታ' || sNorm === 'ማታ' || nightRx.test(sNorm)));
     const isFilteringWeekend = Boolean(sNorm && (sNorm === 'weekend' || sNorm === 'day' || sNorm === 'የቀን' || sNorm === 'ቀን'));
 
-    if (isFilteringNight) {
-      sessionQuery.$and = [{ $or: [{ shift: nightRx }, { targetShifts: nightRx }] }];
-    } else if (isFilteringWeekend) {
-      sessionQuery.$and = [
-        {
-          $or: [
-            { shift: { $not: nightRx } },
-            { targetShifts: { $in: ['weekend', 'day', 'all'] } },
-          ],
-        },
-      ];
-    }
+    const sessionMatchesSelectedShift = (cs) => {
+      const sh = String(cs.shift || '');
+      const tShifts = Array.isArray(cs.targetShifts) ? cs.targetShifts.map((x) => String(x || '')) : [];
+      if (isFilteringNight) {
+        return nightRx.test(sh) || tShifts.some((t) => nightRx.test(t));
+      }
+      if (isFilteringWeekend) {
+        return !nightRx.test(sh) || tShifts.some((t) => ['weekend', 'day', 'all'].includes(t.toLowerCase()));
+      }
+      return true;
+    };
 
-    const [classSessions, rawGradeAttendances] = await Promise.all([
-      ClassSession.find(sessionQuery)
-        .select('_id sessionDate title grade shift status startTime endTime createdBy stats')
+    const [allGradeClassSessions, rawGradeAttendances] = await Promise.all([
+      ClassSession.find(allGradeSessionQuery)
+        .select('_id sessionDate title grade shift targetShifts status startTime endTime createdBy stats')
         .populate('createdBy', 'fullName')
         .sort({ sessionDate: -1 })
         .lean()
@@ -749,32 +762,32 @@ router.get('/grade/:grade', async (req, res) => {
         .lean(),
     ]);
 
-    const validSessionIdSet = new Set(classSessions.map((cs) => cs._id.toString()));
-    const validSessionDateSet = new Set(classSessions.map((cs) => cs.sessionDate).filter(Boolean));
+    const classSessions = allGradeClassSessions.filter(sessionMatchesSelectedShift);
+    const allGradeSessionMap = new Map(allGradeClassSessions.map((cs) => [cs._id.toString(), cs]));
+    const selectedShiftSessionIdSet = new Set(classSessions.map((cs) => cs._id.toString()));
+    const selectedShiftSessionDateSet = new Set(classSessions.map((cs) => cs.sessionDate).filter(Boolean));
 
-    // 6. Scope Attendance records strictly to valid sessions for this Grade + Shift
-    //    (prevents deleted/cancelled sessions, wrong-shift scans, or other-grade sessions from inflating totalSessionsHeld!)
+    // 6. Scope Attendance records to ALL valid (non-deleted, non-cancelled) sessions for THIS Grade
+    //    (preserves prior-shift history for students who transferred Night <-> Weekend while excluding
+    //     deleted/cancelled sessions and other-grade sessions!)
     const attendanceRecords = rawGradeAttendances.filter((att) => {
       if (att.sessionId) {
-        return validSessionIdSet.has(att.sessionId.toString());
+        return allGradeSessionMap.has(att.sessionId.toString());
       }
-      // Genuine legacy / manual roll-call record (sessionId === null): respect shift filter if active
-      if (isFilteringNight) {
-        return nightRx.test(String(att.shift || ''));
-      }
-      if (isFilteringWeekend) {
-        return !nightRx.test(String(att.shift || ''));
-      }
+      // Genuine legacy / manual roll-call record (sessionId === null)
       return true;
     });
 
-    // 7. Calculate total distinct sessions held for this class
-    //    Count all valid ClassSessions, plus genuine legacy (sessionId: null) dates not already covered by a ClassSession
-    const distinctSessionKeys = new Set(validSessionIdSet);
+    // 7. Calculate total distinct sessions held for THIS selected Grade + Shift
+    //    (Never inflated by a transferred student's previous-shift sessions!)
+    const distinctSessionKeys = new Set(selectedShiftSessionIdSet);
     attendanceRecords.forEach((att) => {
       if (!att.sessionId && att.date) {
+        const recIsNight = nightRx.test(String(att.shift || ''));
+        const matchesShift = isFilteringNight ? recIsNight : isFilteringWeekend ? !recIsNight : true;
+        if (!matchesShift) return;
         const dateStr = toEthiopianDateKey(att.date);
-        if (dateStr && !validSessionDateSet.has(dateStr)) {
+        if (dateStr && !selectedShiftSessionDateSet.has(dateStr)) {
           distinctSessionKeys.add(`legacy_${dateStr}`);
         }
       }
@@ -827,8 +840,26 @@ router.get('/grade/:grade', async (req, res) => {
       let late = 0;
       let excused = 0;
       let recordedAbsent = 0;
+      let currentShiftTotal = 0;
+      let currentShiftAttended = 0;
+      let otherShiftTotal = 0;
+      let otherShiftAttended = 0;
+      const stuIsNight = nightRx.test(String(student.shift || ''));
 
       for (const r of dedupedRecords) {
+        const sess = r.sessionId ? allGradeSessionMap.get(r.sessionId.toString()) : null;
+        const recShiftStr = String(sess?.shift || r.shift || student.shift || '');
+        const recIsNight = nightRx.test(recShiftStr);
+        const isOtherShift = recIsNight !== stuIsNight;
+        const isAtt = r.status === 'Present' || r.status === 'Late';
+        if (isOtherShift) {
+          otherShiftTotal++;
+          if (isAtt) otherShiftAttended++;
+        } else {
+          currentShiftTotal++;
+          if (isAtt) currentShiftAttended++;
+        }
+
         if (r.status === 'Present') {
           presentOnly++;
           attended++;
@@ -890,6 +921,17 @@ router.get('/grade/:grade', async (req, res) => {
         overallMissed: totalMissed,
         overallRate: studentRate,
         isAtRisk,
+        hasShiftTransferHistory: otherShiftTotal > 0,
+        shiftHistory: otherShiftTotal > 0
+          ? {
+              currentShift: stuIsNight ? 'night' : 'weekend',
+              currentShiftAttended,
+              currentShiftTotal,
+              otherShift: stuIsNight ? 'weekend' : 'night',
+              otherShiftAttended,
+              otherShiftTotal,
+            }
+          : null,
       });
     }
 
