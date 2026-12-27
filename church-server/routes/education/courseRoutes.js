@@ -9,25 +9,61 @@ const { protect, authorize } = require('../../middleware/auth');
 
 router.use(protect);
 
+const COURSE_ADMIN_ROLES = ['admin', 'superadmin', 'department_admin'];
+
+const normalizeCourseGrade = (val) => {
+  if (!val) return undefined;
+  const s = String(val).trim();
+  if (!s) return undefined;
+  if (/^batch\s*\d+/i.test(s)) return s;
+  const m = s.match(/\d+/);
+  if (m) {
+    const n = parseInt(m[0], 10);
+    if (n >= 1 && n <= 12) return `Grade ${n}`;
+  }
+  return s;
+};
+
+const normalizeCourseGradesList = (gradesInput, fallbackGrade) => {
+  const raw = Array.isArray(gradesInput) && gradesInput.length > 0
+    ? gradesInput
+    : fallbackGrade
+    ? [fallbackGrade]
+    : [];
+  const unique = Array.from(new Set(raw.map(normalizeCourseGrade).filter(Boolean)));
+  return unique.sort((a, b) => {
+    const na = parseInt(String(a).match(/\d+/)?.[0] || '999', 10);
+    const nb = parseInt(String(b).match(/\d+/)?.[0] || '999', 10);
+    return na - nb;
+  });
+};
+
 // GET /api/education/courses – list courses with filters
 router.get('/', async (req, res) => {
   try {
     const { status, ageGroup, search, studentType, grade, programId } = req.query;
-    const query = {};
+    const andConditions = [];
 
-    if (status) query.status = { $regex: new RegExp(`^${status}$`, 'i') };
-    if (ageGroup) query.ageGroup = ageGroup;
-    if (studentType) query.studentType = studentType;
-    if (grade) query.grade = grade;
-    if (programId) query.programId = programId;
-    if (search) {
-      query.$or = [
-        { name: { $regex: search, $options: 'i' } },
-        { code: { $regex: search, $options: 'i' } },
-        { department: { $regex: search, $options: 'i' } },
-        { bibleTheme: { $regex: search, $options: 'i' } },
-      ];
+    if (status) andConditions.push({ status: { $regex: new RegExp(`^${status}$`, 'i') } });
+    if (ageGroup) andConditions.push({ ageGroup });
+    if (studentType) andConditions.push({ studentType });
+    if (grade) {
+      const normalized = normalizeCourseGrade(grade);
+      andConditions.push({ $or: [{ grade: normalized }, { grades: normalized }] });
     }
+    if (programId) andConditions.push({ programId });
+    if (search) {
+      andConditions.push({
+        $or: [
+          { name: { $regex: search, $options: 'i' } },
+          { code: { $regex: search, $options: 'i' } },
+          { department: { $regex: search, $options: 'i' } },
+          { bibleTheme: { $regex: search, $options: 'i' } },
+        ],
+      });
+    }
+
+    const query = andConditions.length > 0 ? { $and: andConditions } : {};
 
     const courses = await EducationCourse.find(query)
       .populate('teacher', 'fullName email')
@@ -60,21 +96,6 @@ router.get('/:id', async (req, res) => {
   }
 });
 
-const COURSE_ADMIN_ROLES = ['admin', 'superadmin', 'department_admin'];
-
-const normalizeCourseGrade = (val) => {
-  if (!val) return undefined;
-  const s = String(val).trim();
-  if (!s) return undefined;
-  if (/^batch\s*\d+/i.test(s)) return s;
-  const m = s.match(/\d+/);
-  if (m) {
-    const n = parseInt(m[0], 10);
-    if (n >= 1 && n <= 12) return `Grade ${n}`;
-  }
-  return s;
-};
-
 // POST /api/education/courses/bulk – assign 1 or more courses across multiple grades in one click
 router.post('/bulk', authorize(...COURSE_ADMIN_ROLES), async (req, res) => {
   try {
@@ -85,14 +106,13 @@ router.post('/bulk', authorize(...COURSE_ADMIN_ROLES), async (req, res) => {
       teacher = '',
       description = '',
       appendGradeToName = false,
+      sharedAcrossGrades = false,
     } = req.body;
 
     const cleanNames = Array.isArray(names)
       ? Array.from(new Set(names.map((n) => String(n || '').trim()).filter(Boolean)))
       : [];
-    const cleanGrades = Array.isArray(grades)
-      ? Array.from(new Set(grades.map(normalizeCourseGrade).filter(Boolean)))
-      : [];
+    const cleanGrades = normalizeCourseGradesList(grades);
 
     if (cleanNames.length === 0) {
       return res.status(400).json({ success: false, message: 'እባክዎ ቢያንስ አንድ የኮርስ ስም ያስገቡ (At least one course name is required)' });
@@ -100,7 +120,8 @@ router.post('/bulk', authorize(...COURSE_ADMIN_ROLES), async (req, res) => {
     if (cleanGrades.length === 0) {
       return res.status(400).json({ success: false, message: 'እባክዎ ቢያንስ አንድ ክፍል ይምረጡ (At least one grade is required)' });
     }
-    if (cleanNames.length * cleanGrades.length > 120) {
+    const plannedCount = sharedAcrossGrades ? cleanNames.length : cleanNames.length * cleanGrades.length;
+    if (plannedCount > 120) {
       return res.status(400).json({ success: false, message: 'በአንድ ጊዜ እስከ 120 ኮርሶች ብቻ መፍጠር ይቻላል።' });
     }
 
@@ -111,39 +132,34 @@ router.post('/bulk', authorize(...COURSE_ADMIN_ROLES), async (req, res) => {
       resolvedTeacher = teacherDoc?.userId || teacher;
     }
 
-    // Check existing courses in the selected grades to avoid accidental duplicates
-    const existing = await EducationCourse.find({
-      grade: { $in: cleanGrades },
-      studentType,
-    })
-      .select('name grade')
-      .lean();
-
-    const existingKeys = new Set(
-      existing.map((c) => `${String(c.name || '').trim().toLowerCase()}::${c.grade}`)
-    );
-
     const created = [];
     let skippedCount = 0;
 
-    for (const grade of cleanGrades) {
-      const gradeNum = String(grade).match(/\d+/)?.[0];
-      const gradeAm = gradeNum ? `${gradeNum}ኛ ክፍል` : grade;
+    if (sharedAcrossGrades) {
+      // Create ONE shared course per subject name assigned to ALL selected grades (so resources/exams are shared)
+      const existing = await EducationCourse.find({ studentType }).select('name grade grades').lean();
+      const targetSig = cleanGrades.join(',');
+      const existingSigs = new Set(
+        existing.map((c) => {
+          const list = normalizeCourseGradesList(c.grades, c.grade);
+          return `${String(c.name || '').trim().toLowerCase()}::${list.join(',')}`;
+        })
+      );
 
       for (const baseName of cleanNames) {
-        const finalName = appendGradeToName ? `${baseName} (${gradeAm})` : baseName;
-        const key = `${finalName.toLowerCase()}::${grade}`;
-        if (existingKeys.has(key)) {
+        const key = `${baseName.toLowerCase()}::${targetSig}`;
+        if (existingSigs.has(key)) {
           skippedCount++;
           continue;
         }
-        existingKeys.add(key);
+        existingSigs.add(key);
 
         const doc = await EducationCourse.create({
-          name: finalName,
+          name: baseName,
           description: String(description || '').trim(),
           studentType,
-          grade,
+          grade: cleanGrades[0],
+          grades: cleanGrades,
           status: 'active',
           ...(resolvedTeacher ? { teacher: resolvedTeacher } : {}),
         });
@@ -152,8 +168,57 @@ router.post('/bulk', authorize(...COURSE_ADMIN_ROLES), async (req, res) => {
         if (resolvedTeacher) {
           await Teacher.updateOne(
             { userId: resolvedTeacher },
-            { $addToSet: { coursesTaught: finalName } }
+            { $addToSet: { coursesTaught: baseName } }
           ).catch(() => {});
+        }
+      }
+    } else {
+      // Check existing courses in the selected grades to avoid accidental duplicates
+      const existing = await EducationCourse.find({
+        $or: [{ grade: { $in: cleanGrades } }, { grades: { $in: cleanGrades } }],
+        studentType,
+      })
+        .select('name grade grades')
+        .lean();
+
+      const existingKeys = new Set();
+      for (const c of existing) {
+        const list = normalizeCourseGradesList(c.grades, c.grade);
+        for (const g of list) {
+          existingKeys.add(`${String(c.name || '').trim().toLowerCase()}::${g}`);
+        }
+      }
+
+      for (const grade of cleanGrades) {
+        const gradeNum = String(grade).match(/\d+/)?.[0];
+        const gradeAm = gradeNum ? `${gradeNum}ኛ ክፍል` : grade;
+
+        for (const baseName of cleanNames) {
+          const finalName = appendGradeToName ? `${baseName} (${gradeAm})` : baseName;
+          const key = `${finalName.toLowerCase()}::${grade}`;
+          if (existingKeys.has(key)) {
+            skippedCount++;
+            continue;
+          }
+          existingKeys.add(key);
+
+          const doc = await EducationCourse.create({
+            name: finalName,
+            description: String(description || '').trim(),
+            studentType,
+            grade,
+            grades: [grade],
+            status: 'active',
+            ...(resolvedTeacher ? { teacher: resolvedTeacher } : {}),
+          });
+          created.push(doc);
+
+          if (resolvedTeacher) {
+            await Teacher.updateOne(
+              { userId: resolvedTeacher },
+              { $addToSet: { coursesTaught: finalName } }
+            ).catch(() => {});
+          }
         }
       }
     }
@@ -183,8 +248,10 @@ router.post('/', authorize(...COURSE_ADMIN_ROLES), async (req, res) => {
       return res.status(400).json({ success: false, message: 'Course name is required' });
     }
     courseData.name = String(courseData.name).trim();
-    if (courseData.grade) {
-      courseData.grade = normalizeCourseGrade(courseData.grade);
+    const normalizedGrades = normalizeCourseGradesList(courseData.grades, courseData.grade);
+    if (normalizedGrades.length > 0) {
+      courseData.grades = normalizedGrades;
+      courseData.grade = normalizedGrades[0];
     }
     if (!courseData.status) {
       courseData.status = 'active';
@@ -228,6 +295,7 @@ router.post('/', authorize(...COURSE_ADMIN_ROLES), async (req, res) => {
 
     if (courseData.studentType === 'distance') {
       delete courseData.grade;
+      courseData.grades = [];
     }
 
     // Auto-generate human-readable schedule string if not manually provided
@@ -261,8 +329,10 @@ router.post('/', authorize(...COURSE_ADMIN_ROLES), async (req, res) => {
 router.put('/:id', authorize(...COURSE_ADMIN_ROLES), async (req, res) => {
   try {
     const updates = { ...req.body };
-    if (updates.grade) {
-      updates.grade = normalizeCourseGrade(updates.grade);
+    if (updates.grades !== undefined || updates.grade !== undefined) {
+      const normalizedGrades = normalizeCourseGradesList(updates.grades, updates.grade);
+      updates.grades = normalizedGrades;
+      updates.grade = normalizedGrades[0] || undefined;
     }
     const oldCourse = await EducationCourse.findById(req.params.id);
     if (!oldCourse) return res.status(404).json({ success: false, message: 'Course not found' });
@@ -311,6 +381,7 @@ router.put('/:id', authorize(...COURSE_ADMIN_ROLES), async (req, res) => {
 
     if (updates.studentType === 'distance') {
       updates.grade = undefined;
+      updates.grades = [];
     }
 
     // Auto-update schedule string if day/time updated

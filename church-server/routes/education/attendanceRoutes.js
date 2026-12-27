@@ -87,9 +87,14 @@ const isStudentEligibleForCourse = (student, course) => {
     };
   }
 
-  if (course.grade) {
+  const courseGrades = Array.isArray(course.grades) && course.grades.length > 0
+    ? course.grades
+    : course.grade
+    ? [course.grade]
+    : [];
+
+  if (courseGrades.length > 0) {
     const studentGrade = (student.grade || student.batch || '').toString().trim().toLowerCase();
-    const courseGrade = course.grade.toString().trim().toLowerCase();
 
     if (!studentGrade) return { eligible: true };
 
@@ -99,10 +104,12 @@ const isStudentEligibleForCourse = (student, course) => {
       return str.replace(/\s+/g, '');
     };
 
-    if (norm(studentGrade) !== norm(courseGrade)) {
+    const studentNorm = norm(studentGrade);
+    const matchedAny = courseGrades.some((g) => norm(String(g || '').trim().toLowerCase()) === studentNorm);
+    if (!matchedAny) {
       return {
         eligible: false,
-        reason: `⚠️ ይህ ተማሪ ለተመረጠው ኮርስ (${course.name}) አልተመደበም። የተማሪው ክፍል፦ ${formatGradeAmharic(student.grade || student.batch)} | የኮርሱ ክፍል፦ ${formatGradeAmharic(course.grade)}`
+        reason: `⚠️ ይህ ተማሪ ለተመረጠው ኮርስ (${course.name}) አልተመደበም። የተማሪው ክፍል፦ ${formatGradeAmharic(student.grade || student.batch)} | የኮርሱ ክፍል፦ ${courseGrades.map(formatGradeAmharic).join('፣ ')}`
       };
     }
   }

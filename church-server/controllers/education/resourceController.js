@@ -35,6 +35,16 @@ const formatGradeAm = (g) => {
   return m ? `${m[0]}ኛ ክፍል` : String(g);
 };
 
+const getCourseGradesList = (courseObj) => {
+  if (!courseObj || typeof courseObj !== 'object') return [];
+  const raw = Array.isArray(courseObj.grades) && courseObj.grades.length > 0
+    ? courseObj.grades
+    : courseObj.grade
+    ? [courseObj.grade]
+    : [];
+  return Array.from(new Set(raw.map(normalizeGradeValue).filter(Boolean)));
+};
+
 const escapeTgHtml = (val) =>
   String(val ?? '')
     .replace(/&/g, '&amp;')
@@ -62,10 +72,13 @@ const notifyResourceToTelegramGroups = async (resource) => {
       ? [resource.targetGrade]
       : [];
 
+    const courseGradesList = getCourseGradesList(resource.course);
     const icon = RESOURCE_TYPE_ICON[resource.resourceType] || '📚';
     const audienceText =
       resource.audience === 'All'
         ? 'ሁሉም ክፍሎች (All Grades)'
+        : resource.audience === 'Course' && resource.course?.name
+        ? `${resource.course.name}${courseGradesList.length > 0 ? ` (${courseGradesList.map(formatGradeAm).join('፣ ')})` : ''}`
         : gradesList.length > 0
         ? gradesList.map(formatGradeAm).join('፣ ')
         : resource.course?.name || 'የትምህርት ክፍል';
@@ -118,16 +131,18 @@ const notifyResourceToTelegramGroups = async (resource) => {
         }).catch(() => ({ sentGroups: 0 }));
         totalSentGroups += res?.sentGroups || 0;
       }
-    } else if (resource.audience === 'Course' && resource.course?.grade) {
-      const res = await sendMessageToGroups({
-        messageText,
-        targetGrade: resource.course.grade,
-        targetShift,
-        sendToGroups: true,
-        sendToDirectStudents: false,
-        parseMode: 'HTML',
-      }).catch(() => ({ sentGroups: 0 }));
-      totalSentGroups += res?.sentGroups || 0;
+    } else if (resource.audience === 'Course' && courseGradesList.length > 0) {
+      for (const g of courseGradesList) {
+        const res = await sendMessageToGroups({
+          messageText,
+          targetGrade: g,
+          targetShift,
+          sendToGroups: true,
+          sendToDirectStudents: false,
+          parseMode: 'HTML',
+        }).catch(() => ({ sentGroups: 0 }));
+        totalSentGroups += res?.sentGroups || 0;
+      }
     } else if (resource.audience === 'All') {
       const res = await sendMessageToGroups({
         messageText,
@@ -239,7 +254,7 @@ exports.createResource = async (req, res) => {
       approvedAt: adminPrivileged ? new Date() : undefined,
     });
 
-    await resource.populate('course', 'name grade');
+    await resource.populate('course', 'name grade grades');
     await resource.populate('uploadedBy', 'fullName email');
     await resource.populate('targetStudents', 'firstName middleName lastName studentId grade');
 
@@ -303,7 +318,7 @@ exports.bulkCreateResources = async (req, res) => {
     // Teacher ownership check when attaching to a course
     let courseDoc = null;
     if (audience === 'Course' && course) {
-      courseDoc = await Course.findById(course).select('name grade teacher instructors').lean();
+      courseDoc = await Course.findById(course).select('name grade grades teacher instructors').lean();
       if (!courseDoc) {
         return res.status(404).json({ message: 'የተመረጠው ኮርስ አልተገኘም (Course not found)' });
       }
@@ -366,11 +381,12 @@ exports.bulkCreateResources = async (req, res) => {
     if (notifyTelegram && adminPrivileged && created.length > 0) {
       try {
         const { sendMessageToGroups } = require('../../services/telegramBotService');
+        const bulkCourseGrades = getCourseGradesList(courseDoc);
         const audienceText =
           audience === 'All'
             ? 'ሁሉም ክፍሎች (All Grades)'
             : audience === 'Course'
-            ? `${courseDoc?.name || 'ኮርስ'}${courseDoc?.grade ? ` (${formatGradeAm(courseDoc.grade)})` : ''}`
+            ? `${courseDoc?.name || 'ኮርስ'}${bulkCourseGrades.length > 0 ? ` (${bulkCourseGrades.map(formatGradeAm).join('፣ ')})` : ''}`
             : normalizedGrades.map(formatGradeAm).join('፣ ');
 
         const shiftText =
@@ -417,16 +433,18 @@ exports.bulkCreateResources = async (req, res) => {
             }).catch(() => ({ sentGroups: 0 }));
             totalSentGroups += resTg?.sentGroups || 0;
           }
-        } else if (audience === 'Course' && courseDoc?.grade) {
-          const resTg = await sendMessageToGroups({
-            messageText,
-            targetGrade: courseDoc.grade,
-            targetShift: tgShift,
-            sendToGroups: true,
-            sendToDirectStudents: false,
-            parseMode: 'HTML',
-          }).catch(() => ({ sentGroups: 0 }));
-          totalSentGroups += resTg?.sentGroups || 0;
+        } else if (audience === 'Course' && bulkCourseGrades.length > 0) {
+          for (const g of bulkCourseGrades) {
+            const resTg = await sendMessageToGroups({
+              messageText,
+              targetGrade: g,
+              targetShift: tgShift,
+              sendToGroups: true,
+              sendToDirectStudents: false,
+              parseMode: 'HTML',
+            }).catch(() => ({ sentGroups: 0 }));
+            totalSentGroups += resTg?.sentGroups || 0;
+          }
         } else if (audience === 'All') {
           const resTg = await sendMessageToGroups({
             messageText,
@@ -544,7 +562,7 @@ exports.deleteResource = async (req, res) => {
 // ---------- Admin: Notify Grade Telegram Group for Existing Resource ----------
 exports.notifyResourceTelegram = async (req, res) => {
   try {
-    const resource = await Resource.findById(req.params.id).populate('course', 'name grade');
+    const resource = await Resource.findById(req.params.id).populate('course', 'name grade grades');
     if (!resource) return res.status(404).json({ success: false, message: 'Resource not found' });
 
     const result = await notifyResourceToTelegramGroups(resource);
@@ -577,7 +595,7 @@ exports.getAllResourcesForAdmin = async (req, res) => {
     }
 
     let resources = await Resource.find(filter)
-      .populate('course', 'name grade')
+      .populate('course', 'name grade grades')
       .populate('uploadedBy', 'fullName email')
       .populate('approvedBy', 'fullName email')
       .populate('targetStudents', 'firstName middleName lastName studentId grade')
@@ -590,13 +608,18 @@ exports.getAllResourcesForAdmin = async (req, res) => {
       } else {
         const targetNum = extractGradeNumber(req.query.grade);
         resources = resources.filter((r) => {
-          if (r.audience !== 'Grade') return false;
-          const list = Array.isArray(r.targetGrades) && r.targetGrades.length > 0
-            ? r.targetGrades
-            : r.targetGrade
-            ? [r.targetGrade]
-            : [];
-          return list.some((g) => extractGradeNumber(g) === targetNum);
+          if (r.audience === 'Grade') {
+            const list = Array.isArray(r.targetGrades) && r.targetGrades.length > 0
+              ? r.targetGrades
+              : r.targetGrade
+              ? [r.targetGrade]
+              : [];
+            return list.some((g) => extractGradeNumber(g) === targetNum);
+          }
+          if (r.audience === 'Course' && r.course) {
+            return getCourseGradesList(r.course).some((g) => extractGradeNumber(g) === targetNum);
+          }
+          return false;
         });
       }
     }
@@ -667,11 +690,12 @@ exports.getStudentResources = async (req, res) => {
       ? 'night'
       : 'weekend';
 
-    // Include BOTH explicitly assigned courses AND active courses matching the student's grade
+    // Include BOTH explicitly assigned courses AND active courses matching the student's grade (single or shared multi-grade)
     const studentCourseIds = new Set((student.courses || []).map((c) => c.toString()));
     if (studentGradeNum && studentShift !== 'distance') {
+      const normalizedStudentGrade = `Grade ${studentGradeNum}`;
       const gradeCourses = await Course.find({
-        grade: `Grade ${studentGradeNum}`,
+        $or: [{ grade: normalizedStudentGrade }, { grades: normalizedStudentGrade }],
         studentType: { $ne: 'distance' },
         status: { $in: ['active', 'Active', undefined, null] },
       })
@@ -688,7 +712,7 @@ exports.getStudentResources = async (req, res) => {
       status: 'Approved',
       visibility: 'Published',
     })
-      .populate('course', 'name grade')
+      .populate('course', 'name grade grades')
       .populate('uploadedBy', 'fullName')
       .sort({ uploadDate: -1, createdAt: -1 })
       .lean();

@@ -7,6 +7,12 @@ const syllabusItemSubSchema = new mongoose.Schema({
   description: { type: String, trim: true }
 }, { _id: false });
 
+const COURSE_GRADE_ENUM = [
+  'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5', 'Grade 6',
+  'Grade 7', 'Grade 8', 'Grade 9', 'Grade 10', 'Grade 11', 'Grade 12',
+  'Batch 1', 'Batch 2', 'Batch 3', 'Batch 4',
+];
+
 const courseSchema = new mongoose.Schema({
   // Core identifiers
   code: { type: String, unique: true, sparse: true, trim: true },
@@ -24,12 +30,13 @@ const courseSchema = new mongoose.Schema({
   },
   grade: {
     type: String,
-    enum: [
-      'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5', 'Grade 6',
-      'Grade 7', 'Grade 8', 'Grade 9', 'Grade 10', 'Grade 11', 'Grade 12',
-      'Batch 1', 'Batch 2', 'Batch 3', 'Batch 4',
-    ],
+    enum: COURSE_GRADE_ENUM,
     default: undefined,
+  },
+  // Supports sharing one course (and all its resources/exams) across multiple classes (e.g. ['Grade 9', 'Grade 10'])
+  grades: {
+    type: [{ type: String, enum: COURSE_GRADE_ENUM }],
+    default: [],
   },
   semester: {
     type: String,
@@ -101,16 +108,25 @@ const courseSchema = new mongoose.Schema({
   toObject: { virtuals: true },
 });
 
-// Auto-generate course code if missing
+// Auto-generate course code if missing & keep grade / grades in sync
 courseSchema.pre('save', function () {
   if (!this.code) {
     this.code = `C-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).substring(2, 5).toUpperCase()}`;
+  }
+  if (Array.isArray(this.grades) && this.grades.length > 0) {
+    this.grades = Array.from(new Set(this.grades.filter(Boolean)));
+    if (!this.grade || !this.grades.includes(this.grade)) {
+      this.grade = this.grades[0];
+    }
+  } else if (this.grade) {
+    this.grades = [this.grade];
   }
 });
 
 // Indexes for curriculum discovery & course lookups
 courseSchema.index({ studentType: 1, status: 1 });
 courseSchema.index({ grade: 1, studentType: 1 });
+courseSchema.index({ grades: 1, studentType: 1 });
 courseSchema.index({ teacher: 1 }, { sparse: true });
 courseSchema.index({ programId: 1 }, { sparse: true });
 courseSchema.index({ order: 1 });

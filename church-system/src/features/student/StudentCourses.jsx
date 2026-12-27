@@ -161,11 +161,14 @@ const StudentCourses = () => {
                           {cName}
                         </h3>
                         <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
-                          {c.grade && (
-                            <span className="text-[11px] font-bold text-[#1657b8] dark:text-blue-400">
-                              🏫 {formatGradeAmharic(c.grade)}
-                            </span>
-                          )}
+                          {(() => {
+                            const cGrades = Array.isArray(c.grades) && c.grades.length > 0 ? c.grades : c.grade ? [c.grade] : [];
+                            return cGrades.length > 0 ? (
+                              <span className="text-[11px] font-bold text-[#1657b8] dark:text-blue-400">
+                                🏫 {cGrades.map(formatGradeAmharic).join('፣ ')}
+                              </span>
+                            ) : null;
+                          })()}
                           {c.code && (
                             <span className="text-[11px] font-mono text-slate-400">
                               • {c.code}

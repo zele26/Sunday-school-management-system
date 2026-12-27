@@ -1403,7 +1403,7 @@ const initTelegramBot = async () => {
         if (courseList.length === 0 && (student.grade || student.batch)) {
           const gRe = buildBotGradeRegex(student.grade || student.batch);
           courseList = await Course.find({
-            ...(gRe ? { grade: gRe } : {}),
+            ...(gRe ? { $or: [{ grade: gRe }, { grades: gRe }] } : {}),
             status: { $regex: /^active$/i },
           }).populate('teacher', 'fullName phone').catch(() => []);
         }

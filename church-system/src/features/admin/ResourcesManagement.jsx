@@ -56,6 +56,24 @@ const getResourceGradesList = (r) => {
   return [];
 };
 
+const getCourseGradesList = (c) => {
+  if (!c || typeof c !== 'object') return [];
+  const raw = Array.isArray(c.grades) && c.grades.length > 0
+    ? c.grades
+    : c.grade
+    ? [c.grade]
+    : [];
+  return Array.from(new Set(raw.filter(Boolean))).sort(
+    (a, b) => parseInt(extractGradeNum(a) || '999', 10) - parseInt(extractGradeNum(b) || '999', 10)
+  );
+};
+
+const formatCourseOptionLabel = (c) => {
+  if (!c) return '';
+  const gList = getCourseGradesList(c);
+  return gList.length > 0 ? `${c.name} (${gList.map(formatGradeAmharic).join('፣ ')})` : c.name;
+};
+
 const SHIFT_LABEL = {
   all: 'ሁሉም ፈረቃ',
   weekend: '☀️ ቀን',
@@ -184,6 +202,12 @@ const ResourcesManagement = () => {
           const key = `Grade ${n}`;
           if (counts[key] !== undefined) counts[key]++;
         });
+      } else if (r.audience === 'Course' && r.course) {
+        const nums = new Set(getCourseGradesList(r.course).map(extractGradeNum).filter(Boolean));
+        nums.forEach((n) => {
+          const key = `Grade ${n}`;
+          if (counts[key] !== undefined) counts[key]++;
+        });
       }
     }
     return counts;
@@ -197,12 +221,13 @@ const ResourcesManagement = () => {
         if (r.audience !== 'All') return false;
       } else if (gradeFilter !== 'all') {
         const targetNum = extractGradeNum(gradeFilter);
-        const list = getResourceGradesList(r);
-        const matchesGrade = r.audience === 'Grade' && list.some((g) => extractGradeNum(g) === targetNum);
+        const matchesGrade =
+          (r.audience === 'Grade' && getResourceGradesList(r).some((g) => extractGradeNum(g) === targetNum)) ||
+          (r.audience === 'Course' && getCourseGradesList(r.course).some((g) => extractGradeNum(g) === targetNum));
         if (!matchesGrade) return false;
       }
       if (q) {
-        const hay = `${r.title || ''} ${r.description || ''} ${r.resourceType || ''} ${r.targetGrade || ''} ${(r.targetGrades || []).join(' ')} ${r.course?.name || ''}`.toLowerCase();
+        const hay = `${r.title || ''} ${r.description || ''} ${r.resourceType || ''} ${r.targetGrade || ''} ${(r.targetGrades || []).join(' ')} ${r.course?.name || ''} ${getCourseGradesList(r.course).join(' ')}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -818,7 +843,12 @@ const ResourcesManagement = () => {
                           <Badge key={g} variant="primary" size="xs">🏫 {formatGradeAmharic(g)}</Badge>
                         ))
                       ) : r.course?.name ? (
-                        <Badge variant="gold" size="xs">📘 {r.course.name}</Badge>
+                        <>
+                          <Badge variant="gold" size="xs">📘 {r.course.name}</Badge>
+                          {getCourseGradesList(r.course).map((g) => (
+                            <Badge key={g} variant="primary" size="xs">🏫 {formatGradeAmharic(g)}</Badge>
+                          ))}
+                        </>
                       ) : null}
                       {r.targetShift && r.targetShift !== 'all' && (
                         <Badge variant="warning" size="xs">{SHIFT_LABEL[r.targetShift] || r.targetShift}</Badge>
@@ -877,7 +907,7 @@ const ResourcesManagement = () => {
                         <CheckCircle2 className="w-4 h-4" />
                       </button>
                     )}
-                    {(r.audience === 'Grade' || r.audience === 'All') && r.status === 'Approved' && (
+                    {(r.audience === 'Grade' || r.audience === 'All' || r.audience === 'Course') && r.status === 'Approved' && (
                       <button
                         type="button"
                         onClick={() => handleNotifyTelegram(r._id)}
@@ -1011,7 +1041,7 @@ const ResourcesManagement = () => {
                     <option value="">-- ኮርስ ይምረጡ --</option>
                     {courses.map((c) => (
                       <option key={c._id} value={c._id}>
-                        {c.name} {c.grade ? `(${formatGradeAmharic(c.grade)})` : ''}
+                        {formatCourseOptionLabel(c)}
                       </option>
                     ))}
                   </select>
@@ -1241,7 +1271,7 @@ const ResourcesManagement = () => {
                     <option value="">-- ኮርስ ይምረጡ --</option>
                     {courses.map((c) => (
                       <option key={c._id} value={c._id}>
-                        {c.name} {c.grade ? `(${formatGradeAmharic(c.grade)})` : ''}
+                        {formatCourseOptionLabel(c)}
                       </option>
                     ))}
                   </select>

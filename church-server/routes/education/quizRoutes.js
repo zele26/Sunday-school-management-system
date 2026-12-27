@@ -66,6 +66,16 @@ const resolveStudentForUser = async (user) => {
   return student;
 };
 
+const getCourseGradesList = (courseObj) => {
+  if (!courseObj || typeof courseObj !== 'object') return [];
+  const raw = Array.isArray(courseObj.grades) && courseObj.grades.length > 0
+    ? courseObj.grades
+    : courseObj.grade
+    ? [courseObj.grade]
+    : [];
+  return Array.from(new Set(raw.filter(Boolean)));
+};
+
 const isStudentEligibleForQuiz = (quiz, student) => {
   if (!quiz || !student) return false;
   if (!quiz.published) return false;
@@ -81,10 +91,18 @@ const isStudentEligibleForQuiz = (quiz, student) => {
   }
   if (audience === 'Course') {
     if (!quiz.course) return true;
+    if (!shiftMatches(student.shift, quiz.targetShift)) return false;
     const studentCourses = Array.isArray(student.courses)
       ? student.courses.map((c) => String(c?._id || c))
       : [];
-    return studentCourses.includes(String(quiz.course?._id || quiz.course));
+    if (studentCourses.includes(String(quiz.course?._id || quiz.course))) {
+      return true;
+    }
+    const courseGrades = getCourseGradesList(quiz.course);
+    if (courseGrades.length > 0 && gradeMatchesList(student.grade || student.batch, courseGrades)) {
+      return true;
+    }
+    return false;
   }
   return false;
 };
@@ -168,14 +186,15 @@ router.post('/ai-generate', authorize(...ADMIN_TEACHER_ROLES), async (req, res) 
 
     let courseDoc = null;
     if (audience === 'Course' && course) {
-      courseDoc = await Course.findById(course).select('name grade').lean();
+      courseDoc = await Course.findById(course).select('name grade grades').lean();
     }
 
+    const courseGrades = getCourseGradesList(courseDoc);
     const gradeLabel =
       audience === 'All'
         ? 'ሁሉም ክፍሎች (1ኛ–12ኛ ክፍል)'
-        : audience === 'Course' && courseDoc?.grade
-        ? courseDoc.grade
+        : audience === 'Course' && courseGrades.length > 0
+        ? courseGrades.join('፣ ')
         : cleanGrades.join('፣ ');
 
     const generated = await generateExamFromResources({
@@ -438,7 +457,7 @@ router.delete('/:quizId', authorize(...ADMIN_TEACHER_ROLES), async (req, res) =>
 // ---------- Admin/Teacher: send 1-click Telegram Class Group notification ----------
 router.post('/:quizId/notify-telegram', authorize(...ADMIN_TEACHER_ROLES), async (req, res) => {
   try {
-    const quiz = await Quiz.findById(req.params.quizId).populate('course', 'name grade');
+    const quiz = await Quiz.findById(req.params.quizId).populate('course', 'name grade grades');
     if (!quiz) return res.status(404).json({ message: 'Exam not found' });
 
     const questionCount = await Question.countDocuments({ quiz: quiz._id });
@@ -460,16 +479,17 @@ router.post('/:quizId/notify-telegram', authorize(...ADMIN_TEACHER_ROLES), async
       Weekend: 'የቅዳሜና እሁድ ፈረቃ',
     }[quiz.targetShift || 'All'];
 
+    const courseGrades = getCourseGradesList(quiz.course);
     const targetGrades =
       quiz.audience === 'Grade' && Array.isArray(quiz.targetGrades) && quiz.targetGrades.length > 0
         ? quiz.targetGrades
-        : quiz.audience === 'Course' && quiz.course?.grade
-        ? [quiz.course.grade]
+        : quiz.audience === 'Course' && courseGrades.length > 0
+        ? courseGrades
         : ['All'];
 
     const gradeLabel =
       quiz.audience === 'Course' && quiz.course?.name
-        ? `${quiz.course.name}${quiz.course.grade ? ` (${quiz.course.grade})` : ''}`
+        ? `${quiz.course.name}${courseGrades.length > 0 ? ` (${courseGrades.join('፣ ')})` : ''}`
         : targetGrades[0] === 'All'
         ? 'ሁሉም ክፍሎች'
         : targetGrades.join('፣ ');
@@ -573,7 +593,7 @@ router.get('/', async (req, res) => {
       }
 
       const allPublished = await Quiz.find({ published: true })
-        .populate('course', 'name')
+        .populate('course', 'name grade grades')
         .populate('createdBy', 'fullName')
         .sort({ createdAt: -1 });
 
@@ -654,7 +674,7 @@ router.get('/', async (req, res) => {
     if (published === 'false') filter.published = false;
 
     let quizzes = await Quiz.find(filter)
-      .populate('course', 'name')
+      .populate('course', 'name grade grades')
       .populate('createdBy', 'fullName')
       .sort({ createdAt: -1 });
 
@@ -724,7 +744,7 @@ router.get('/', async (req, res) => {
 // ---------- Student: get questions for a quiz (without correctAnswer) ----------
 router.get('/:quizId/take', async (req, res) => {
   try {
-    const quiz = await Quiz.findById(req.params.quizId).populate('course', 'name');
+    const quiz = await Quiz.findById(req.params.quizId).populate('course', 'name grade grades');
     if (!quiz) return res.status(404).json({ message: 'ፈተናው አልተገኘም (Exam not found)' });
 
     const student = await resolveStudentForUser(req.user);
@@ -771,7 +791,7 @@ router.post('/:quizId/submit', async (req, res) => {
     const student = await resolveStudentForUser(req.user);
     if (!student) return res.status(403).json({ message: 'የተማሪ መገለጫ አልተገኘም' });
 
-    const quiz = await Quiz.findById(req.params.quizId);
+    const quiz = await Quiz.findById(req.params.quizId).populate('course', 'name grade grades');
     if (!quiz) return res.status(404).json({ message: 'ፈተናው አልተገኘም' });
 
     if (!isStudentEligibleForQuiz(quiz, student)) {
@@ -944,7 +964,7 @@ router.get('/:quizId/my-result', async (req, res) => {
 router.get('/:quizId', authorize(...ADMIN_TEACHER_ROLES), async (req, res) => {
   try {
     const quiz = await Quiz.findById(req.params.quizId)
-      .populate('course', 'name')
+      .populate('course', 'name grade grades')
       .populate('createdBy', 'fullName');
     if (!quiz) return res.status(404).json({ message: 'Quiz not found' });
 
@@ -958,7 +978,7 @@ router.get('/:quizId', authorize(...ADMIN_TEACHER_ROLES), async (req, res) => {
 // ---------- Teacher/Admin: view results for a quiz ----------
 router.get('/:quizId/results', authorize(...ADMIN_TEACHER_ROLES), async (req, res) => {
   try {
-    const quiz = await Quiz.findById(req.params.quizId).populate('course', 'name');
+    const quiz = await Quiz.findById(req.params.quizId).populate('course', 'name grade grades');
     if (!quiz) return res.status(404).json({ message: 'Quiz not found' });
 
     const results = await ExamResult.find({ quiz: req.params.quizId })

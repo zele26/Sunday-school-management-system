@@ -524,6 +524,8 @@ const ExamsManagement = () => {
           ? r.targetGrades
           : r.targetGrade
           ? [r.targetGrade]
+          : Array.isArray(r.course?.grades) && r.course.grades.length > 0
+          ? r.course.grades
           : r.course?.grade
           ? [r.course.grade]
           : [];
@@ -1677,11 +1679,14 @@ const ExamsManagement = () => {
                     className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
                   >
                     <option value="">-- ኮርስ ይምረጡ --</option>
-                    {aiCourses.map((c) => (
-                      <option key={c._id} value={c._id}>
-                        {c.name} {c.grade ? `(${formatGradeAmharic(c.grade)})` : ''}
-                      </option>
-                    ))}
+                    {aiCourses.map((c) => {
+                      const cGrades = Array.isArray(c.grades) && c.grades.length > 0 ? c.grades : c.grade ? [c.grade] : [];
+                      return (
+                        <option key={c._id} value={c._id}>
+                          {c.name} {cGrades.length > 0 ? `(${cGrades.map(formatGradeAmharic).join('፣ ')})` : ''}
+                        </option>
+                      );
+                    })}
                   </select>
                 )}
               </div>
