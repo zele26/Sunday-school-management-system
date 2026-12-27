@@ -71,6 +71,35 @@ const buildShiftFilter = (shift) => {
   return shift;
 };
 
+// Helper: Resolve ClassSession references via explicit ID lookup so records pointing to
+// DELETED or CANCELLED ClassSessions are ALWAYS excluded (unlike .populate() which turns deleted refs into null!).
+// Optionally drops records whose populated Student document no longer exists.
+const filterAndHydrateValidRecords = async (rawRecords, { requireActiveStudent = false } = {}) => {
+  const sessionIds = Array.from(
+    new Set(rawRecords.map((r) => (r.sessionId ? r.sessionId.toString() : null)).filter(Boolean))
+  );
+  const sessions = sessionIds.length > 0
+    ? await ClassSession.find({ _id: { $in: sessionIds } })
+        .select('_id title grade sessionDate startTime endTime shift status')
+        .lean()
+        .catch(() => [])
+    : [];
+  const sessionById = new Map(sessions.map((s) => [s._id.toString(), s]));
+
+  const valid = [];
+  for (const r of rawRecords) {
+    if (requireActiveStudent && !r.student) continue;
+    if (r.sessionId) {
+      const resolved = sessionById.get(r.sessionId.toString()) || null;
+      if (!resolved || resolved.status === 'cancelled') continue;
+      valid.push({ ...r, sessionId: resolved });
+    } else {
+      valid.push(r);
+    }
+  }
+  return valid;
+};
+
 // Helper: Deduplicate attendance records per student + session/date (Present/Late/Excused overrides Absent)
 // and exclude any records linked to cancelled sessions.
 const deduplicateAttendanceRecords = (records) => {
@@ -188,13 +217,13 @@ router.get('/overview', async (req, res) => {
       Attendance.find(query)
         .populate('student', 'firstName middleName lastName studentId grade batch studentType shift studentPhone contactPhone telegramChatId')
         .populate('course', 'name code')
-        .populate('sessionId', 'title grade sessionDate startTime endTime status')
         .sort({ date: -1, checkInTime: -1 })
         .lean(),
       Student.countDocuments(studentCountQuery),
     ]);
 
-    const records = deduplicateAttendanceRecords(rawRecords);
+    const hydratedRecords = await filterAndHydrateValidRecords(rawRecords, { requireActiveStudent: true });
+    const records = deduplicateAttendanceRecords(hydratedRecords);
 
     let present = 0;
     let late = 0;
@@ -415,14 +444,14 @@ router.get('/student/:studentId', async (req, res) => {
       Attendance.find({ student: studentObjId, ...dateFilter })
         .populate('course', 'name code')
         .populate('teacher', 'fullName')
-        .populate('sessionId', 'title grade sessionDate startTime endTime status')
         .sort({ date: -1, checkInTime: -1 })
         .lean(),
     ]);
 
     if (!student) return res.status(404).json({ success: false, message: 'Student not found' });
 
-    const history = deduplicateAttendanceRecords(rawHistory);
+    const hydratedHistory = await filterAndHydrateValidRecords(rawHistory);
+    const history = deduplicateAttendanceRecords(hydratedHistory);
     const studentCourses = student.courses || [];
     const courseIds = studentCourses.map((c) => toObjectId(c._id)).filter(Boolean);
 
@@ -1273,11 +1302,11 @@ router.get('/date', async (req, res) => {
       .populate('student', 'firstName middleName lastName studentId grade studentType shift')
       .populate('course', 'name code')
       .populate('teacher', 'fullName')
-      .populate('sessionId', 'title grade sessionDate startTime endTime status')
       .sort({ checkInTime: -1, date: 1 })
       .lean();
 
-    const records = deduplicateAttendanceRecords(rawRecords);
+    const hydratedDateRecords = await filterAndHydrateValidRecords(rawRecords, { requireActiveStudent: true });
+    const records = deduplicateAttendanceRecords(hydratedDateRecords);
 
     const formattedRecords = records.map((r) => {
       const studentName = r.student ? getStudentFullName(r.student) : r.studentName || 'ተማሪ';
