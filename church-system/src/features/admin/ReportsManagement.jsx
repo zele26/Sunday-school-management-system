@@ -452,6 +452,7 @@ const ReportsManagement = () => {
   // In-report filtering & Telegram share state
   const [tableSearch, setTableSearch] = useState('');
   const [onlyAtRisk, setOnlyAtRisk] = useState(false);
+  const [riskSegment, setRiskSegment] = useState('all'); // 'all' | 'active' | 'never'
   const [sendingTelegram, setSendingTelegram] = useState(false);
   const [telegramTarget, setTelegramTarget] = useState('self'); // 'self' | 'group' | 'both'
 
@@ -1457,8 +1458,12 @@ const ReportsManagement = () => {
   const renderOverviewReport = () => {
     if (!data) return null;
     const { summary = {}, byGrade = [], dailyTrend = [], atRiskStudents = [], filters = {} } = data;
+    const activeAtRiskCount = atRiskStudents.filter((s) => (s.attended || 0) > 0).length;
+    const neverAttendedAtRiskCount = atRiskStudents.filter((s) => (s.attended || 0) === 0).length;
     const q = tableSearch.trim().toLowerCase();
     const filteredRisk = atRiskStudents.filter((s) => {
+      if (riskSegment === 'active' && (s.attended || 0) === 0) return false;
+      if (riskSegment === 'never' && (s.attended || 0) > 0) return false;
       if (!q) return true;
       return `${s.studentName || ''} ${s.studentCustomId || ''} ${s.grade || ''} ${s.phone || ''}`.toLowerCase().includes(q);
     });
@@ -1475,7 +1480,12 @@ const ReportsManagement = () => {
           <Card className="p-4 bg-surface-card border-subtle">
             <span className="text-[11px] text-muted font-medium">አጠቃላይ ተገኝነት</span>
             <div className="text-2xl font-black text-brand-primary mt-1">{summary.attendanceRate ?? 0}%</div>
-            <span className="text-[10px] text-muted">{summary.totalRecords ?? 0} መዝገቦች</span>
+            <span className="text-[10px] text-muted block">{summary.totalRecords ?? 0} መዝገቦች</span>
+            {summary.activeTrackedStudents > 0 && summary.neverAttendedCount > 0 && (
+              <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 block mt-0.5">
+                ንቁ ተማሪዎች ({summary.activeTrackedStudents}): {summary.activeAttendanceRate ?? 0}%
+              </span>
+            )}
           </Card>
           <Card className="p-4 bg-surface-card border-subtle">
             <span className="text-[11px] text-emerald-600 font-medium">በሰዓቱ (Present)</span>
@@ -1499,7 +1509,12 @@ const ReportsManagement = () => {
               <AlertTriangle className="w-3.5 h-3.5" /> ዝቅተኛ (&lt;{filters.threshold || 75}%)
             </span>
             <div className="text-2xl font-black text-rose-600 mt-1">{summary.atRiskCount ?? atRiskStudents.length}</div>
-            <span className="text-[10px] text-muted">🌟 ≥90%: {summary.excellentCount ?? 0}</span>
+            <span className="text-[10px] text-muted block">🌟 ≥90%: {summary.excellentCount ?? 0}</span>
+            {summary.neverAttendedCount > 0 && (
+              <span className="text-[10px] font-semibold text-rose-600/80 dark:text-rose-400 block">
+                ያልጀመሩ (0%): {summary.neverAttendedCount}
+              </span>
+            )}
           </Card>
         </div>
 
@@ -1568,15 +1583,52 @@ const ReportsManagement = () => {
             <h4 className="font-bold text-sm text-rose-600 dark:text-rose-400 flex items-center gap-2">
               <AlertTriangle className="w-4 h-4" /> ቅድሚያ ክትትል የሚያስፈልጋቸው ተማሪዎች (&lt;{filters.threshold || 75}%) — {filteredRisk.length}
             </h4>
-            <div className="relative print:hidden">
-              <Search className="w-3.5 h-3.5 text-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={tableSearch}
-                onChange={(e) => setTableSearch(e.target.value)}
-                placeholder="ስም፣ ክፍል ወይም ስልክ ፈልግ..."
-                className="pl-8 pr-3 py-1.5 text-xs rounded-lg border border-subtle bg-surface-page text-main focus:outline-none focus:ring-2 focus:ring-brand-primary/30 w-52"
-              />
+            <div className="flex flex-wrap items-center gap-2 print:hidden">
+              <div className="inline-flex items-center rounded-lg border border-subtle bg-surface-page p-0.5 text-[11px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setRiskSegment('all')}
+                  className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                    riskSegment === 'all'
+                      ? 'bg-brand-primary text-white shadow-2xs'
+                      : 'text-muted hover:text-main'
+                  }`}
+                >
+                  ሁሉም ({atRiskStudents.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRiskSegment('active')}
+                  className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                    riskSegment === 'active'
+                      ? 'bg-amber-500 text-white shadow-2xs'
+                      : 'text-muted hover:text-main'
+                  }`}
+                >
+                  ንቁ ተማሪዎች ({activeAtRiskCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRiskSegment('never')}
+                  className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                    riskSegment === 'never'
+                      ? 'bg-rose-600 text-white shadow-2xs'
+                      : 'text-muted hover:text-main'
+                  }`}
+                >
+                  ያልጀመሩ 0% ({neverAttendedAtRiskCount})
+                </button>
+              </div>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={tableSearch}
+                  onChange={(e) => setTableSearch(e.target.value)}
+                  placeholder="ስም፣ ክፍል ወይም ስልክ ፈልግ..."
+                  className="pl-8 pr-3 py-1.5 text-xs rounded-lg border border-subtle bg-surface-page text-main focus:outline-none focus:ring-2 focus:ring-brand-primary/30 w-52"
+                />
+              </div>
             </div>
           </div>
 

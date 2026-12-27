@@ -370,6 +370,16 @@ router.get('/overview', async (req, res) => {
 
     const excellentCount = studentStatsList.filter((s) => s.rate >= 90).length;
 
+    // Active students (attended >= 1 session) vs. registered students who have never attended once (0 Present/Late)
+    const activeStudentsOnly = studentStatsList.filter((s) => s.attended > 0);
+    const neverAttendedCount = studentStatsList.filter((s) => s.attended === 0 && s.absent > 0).length;
+    const activeAttendedTotal = activeStudentsOnly.reduce((acc, s) => acc + s.attended, 0);
+    const activeAbsentTotal = activeStudentsOnly.reduce((acc, s) => acc + s.absent, 0);
+    const activeCountableTotal = activeAttendedTotal + activeAbsentTotal;
+    const activeAttendanceRate = activeCountableTotal > 0
+      ? Math.round((activeAttendedTotal / activeCountableTotal) * 100)
+      : (activeStudentsOnly.length > 0 ? 100 : 0);
+
     const formatShiftStat = (b) => {
       const bCountable = b.present + b.late + b.absent;
       return {
@@ -392,6 +402,9 @@ router.get('/overview', async (req, res) => {
       summary: {
         totalRegisteredStudents,
         trackedStudents: studentStatsList.length,
+        activeTrackedStudents: activeStudentsOnly.length,
+        neverAttendedCount,
+        activeAttendanceRate,
         totalSessions: distinctSessionKeys.size,
         totalRecords,
         present,
