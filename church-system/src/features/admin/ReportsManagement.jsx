@@ -825,6 +825,7 @@ const ReportsManagement = () => {
             </div>`
           : '';
 
+      const hasAnyTransferredOverview = filteredRisk.some((s) => s.hasShiftTransferHistory);
       const rowsHtml =
         filteredRisk.length === 0
           ? `<tr><td colspan="10" class="empty-cell">በተመረጠው መለኪያ (&lt;${thresholdVal}%) ዝቅተኛ ተገኝነት ያለው ተማሪ አልተገኘም።</td></tr>`
@@ -836,7 +837,7 @@ const ReportsManagement = () => {
                 <td class="mono">${escapeHtml(s.studentCustomId || '—')}</td>
                 <td class="bold">${escapeHtml(s.studentName)}</td>
                 <td>${escapeHtml(formatGradeAmharic(s.grade))}</td>
-                <td class="c">${escapeHtml(formatShiftPlain(s.shift, s.studentType))}</td>
+                <td class="c">${escapeHtml(formatShiftPlain(s.shift, s.studentType))}${s.hasShiftTransferHistory ? ' <span class="xfer">⇄</span>' : ''}</td>
                 <td class="mono">${escapeHtml(s.phone || '—')}</td>
                 <td class="c text-ok bold">${s.attended ?? 0}</td>
                 <td class="c text-bad bold">${s.absent ?? 0}</td>
@@ -857,7 +858,7 @@ const ReportsManagement = () => {
               <th style="width:92px">መለያ ቁጥር</th>
               <th>የተማሪ ስም</th>
               <th style="width:66px">ክፍል</th>
-              <th class="c" style="width:46px">ፈረቃ</th>
+              <th class="c" style="width:52px">ፈረቃ</th>
               <th style="width:84px">ስልክ</th>
               <th class="c" style="width:44px">የተገኘ</th>
               <th class="c" style="width:44px">የቀረ</th>
@@ -866,7 +867,8 @@ const ReportsManagement = () => {
             </tr>
           </thead>
           <tbody>${rowsHtml}</tbody>
-        </table>`;
+        </table>
+        ${hasAnyTransferredOverview ? '<p class="xfer-note">⇄ ከሌላ ፈረቃ የተዛወሩ ተማሪዎች ቀድሞ የነበራቸው የመገኘት ታሪክ (የሁለቱም ፈረቃዎች) በጠቅላላው ተካቷል።</p>' : ''}`;
     } else if (reportType === 'grade') {
       const { grade, summary = {}, students: gradeStudents = [], filters = {} } = data;
       const shiftLabel =
@@ -888,6 +890,7 @@ const ReportsManagement = () => {
       docTitle = `የ${formatGradeAmharic(grade)} የመገኘትና የክትትል ሪፖርት`;
       docSubtitle = `ፈረቃ: ${shiftLabel}${dateLabel}${onlyAtRisk ? ' | ዝቅተኛ ብቻ (<75%)' : ''}`;
 
+      const hasAnyTransferredGrade = filtered.some((s) => s.hasShiftTransferHistory);
       const rowsHtml =
         filtered.length === 0
           ? `<tr><td colspan="10" class="empty-cell">በተመረጡት ማጣሪያዎች የተገኘ ተማሪ የለም።</td></tr>`
@@ -899,7 +902,7 @@ const ReportsManagement = () => {
                   <td class="c">${idx + 1}</td>
                   <td class="mono">${escapeHtml(s.studentCustomId || '—')}</td>
                   <td class="bold">${escapeHtml(s.studentName)}</td>
-                  <td class="c">${escapeHtml(formatShiftPlain(s.shift, s.studentType))}</td>
+                  <td class="c">${escapeHtml(formatShiftPlain(s.shift, s.studentType))}${s.hasShiftTransferHistory ? ' <span class="xfer">⇄</span>' : ''}</td>
                   <td class="c text-ok bold">${s.overallAttended || 0}</td>
                   <td class="c">${s.late || 0}</td>
                   <td class="c">${s.excused || 0}</td>
@@ -936,7 +939,7 @@ const ReportsManagement = () => {
               <th class="c" style="width:32px">ተ.ቁ</th>
               <th style="width:94px">መለያ ቁጥር</th>
               <th>የተማሪ ስም</th>
-              <th class="c" style="width:48px">ፈረቃ</th>
+              <th class="c" style="width:52px">ፈረቃ</th>
               <th class="c" style="width:46px">የተገኘ</th>
               <th class="c" style="width:44px">የዘገየ</th>
               <th class="c" style="width:44px">በፈቃድ</th>
@@ -946,7 +949,8 @@ const ReportsManagement = () => {
             </tr>
           </thead>
           <tbody>${rowsHtml}</tbody>
-        </table>`;
+        </table>
+        ${hasAnyTransferredGrade ? '<p class="xfer-note">⇄ ከሌላ ፈረቃ የተዛወሩ ተማሪዎች ቀድሞ የነበራቸው የመገኘት ታሪክ (የሁለቱም ፈረቃዎች) በጠቅላላው ተካቷል።</p>' : ''}`;
     } else if (reportType === 'date') {
       const { date, summary = {}, records = [] } = data;
       const filteredRecords = records.filter((r) => {
@@ -1323,6 +1327,8 @@ const ReportsManagement = () => {
     .badge-warn { background: #fef3c7; color: #92400e; }
     .badge-info { background: #dbeafe; color: #1e40af; }
     .badge-bad { background: #fee2e2; color: #991b1b; }
+    .xfer { color: #1657b8; font-weight: 800; font-size: 9px; }
+    .xfer-note { font-size: 9px; color: #475569; margin: 2px 0 8px 0; }
     .empty-cell { text-align: center; padding: 14px; color: #64748b; }
     .doc-footer {
       margin-top: 12px;
@@ -1940,6 +1946,18 @@ const ReportsManagement = () => {
                         <td className="py-3 px-3 text-xs">
                           <span className="font-medium text-main">{s.studentType === 'distance' ? 'የርቀት' : 'መደበኛ'}</span>
                           <span className="text-muted ml-1">({s.shift === 'night' ? 'ማታ' : 'ቀን'})</span>
+                          {s.hasShiftTransferHistory && (
+                            <span
+                              className="ml-1 inline-flex items-center px-1 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 text-[10px] font-bold"
+                              title={
+                                s.shiftHistory
+                                  ? `ከሌላ ፈረቃ የተዛወረ — ${s.shiftHistory.currentShift === 'night' ? 'ማታ' : 'ቀን'}: ${s.shiftHistory.currentShiftAttended}/${s.shiftHistory.currentShiftTotal} • ቀድሞ (${s.shiftHistory.otherShift === 'night' ? 'ማታ' : 'ቀን'}): ${s.shiftHistory.otherShiftAttended}/${s.shiftHistory.otherShiftTotal}`
+                                  : 'ከሌላ ፈረቃ የተዛወረ (ቀድሞ የነበረው ታሪክ ተካቷል)'
+                              }
+                            >
+                              ⇄
+                            </span>
+                          )}
                         </td>
                         <td className="py-3 px-3 text-center font-bold text-emerald-600 dark:text-emerald-400">{s.overallAttended || 0}</td>
                         <td className="py-3 px-3 text-center font-medium text-amber-600 dark:text-amber-400">{s.late || 0}</td>
@@ -2385,8 +2403,12 @@ const ReportsManagement = () => {
                       <td className="py-2.5 px-3 font-semibold text-main">{s.studentName}</td>
                       <td className="py-2.5 px-3 text-xs">{formatGradeAmharic(s.grade)}</td>
                       <td className="py-2.5 px-3 text-xs">
-                        <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold border whitespace-nowrap ${shiftBadge.cls}`}>
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border whitespace-nowrap ${shiftBadge.cls}`}
+                          title={s.hasShiftTransferHistory ? 'ከሌላ ፈረቃ የተዛወረ (የቀድሞ ፈረቃ የመገኘት ታሪክ ተካቷል)' : undefined}
+                        >
                           {shiftBadge.text}
+                          {s.hasShiftTransferHistory && <span className="text-blue-600 dark:text-blue-400">⇄</span>}
                         </span>
                       </td>
                       <td className="py-2.5 px-3 font-mono text-xs">{s.phone || '—'}</td>

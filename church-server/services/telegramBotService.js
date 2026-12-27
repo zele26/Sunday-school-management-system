@@ -2663,30 +2663,31 @@ Start with 'በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ �
                 }
               : {}),
           };
-          if (isNightFilter) {
-            sessionQuery.$and = [{ $or: [{ shift: nightRx }, { targetShifts: nightRx }] }];
-          } else if (isWeekendFilter) {
-            sessionQuery.$and = [
-              { $or: [{ shift: { $not: nightRx } }, { targetShifts: { $in: ['weekend', 'day', 'all'] } }] },
-            ];
-          }
-
+          const allGradeSessionQuery = { ...sessionQuery };
           const studentIds = students.map((s) => s._id);
-          const [validSessions, allRawRecords] = await Promise.all([
-            ClassSession.find(sessionQuery).select('_id sessionDate').lean().catch(() => []),
+          const [allGradeSessions, allRawRecords] = await Promise.all([
+            ClassSession.find(allGradeSessionQuery).select('_id sessionDate shift targetShifts').lean().catch(() => []),
             Attendance.find({ student: { $in: studentIds } }).lean(),
           ]);
 
+          const sessionMatchesShift = (cs) => {
+            const sh = String(cs.shift || '');
+            const tShifts = Array.isArray(cs.targetShifts) ? cs.targetShifts.map((x) => String(x || '')) : [];
+            if (isNightFilter) return nightRx.test(sh) || tShifts.some((t) => nightRx.test(t));
+            if (isWeekendFilter) return !nightRx.test(sh) || tShifts.some((t) => ['weekend', 'day', 'all'].includes(t.toLowerCase()));
+            return true;
+          };
+
+          const validSessions = allGradeSessions.filter(sessionMatchesShift);
+          const allGradeSessionIdSet = new Set(allGradeSessions.map((s) => s._id.toString()));
           const validSessionIdSet = new Set(validSessions.map((s) => s._id.toString()));
           const validSessionDateSet = new Set(validSessions.map((s) => s.sessionDate).filter(Boolean));
 
-          // Scope strictly to valid sessions for this grade/shift (plus genuine shift-matched legacy records)
+          // Include ALL valid sessions for this grade so shift-transfer students (Night <-> Weekend) keep prior history
           const scopedRaw = allRawRecords.filter((r) => {
             if (r.sessionId) {
-              return validSessionIdSet.has(r.sessionId.toString());
+              return allGradeSessionIdSet.has(r.sessionId.toString());
             }
-            if (isNightFilter) return nightRx.test(String(r.shift || ''));
-            if (isWeekendFilter) return !nightRx.test(String(r.shift || ''));
             return true;
           });
           const records = deduplicateBotAttendance(scopedRaw);
@@ -2694,6 +2695,9 @@ Start with 'በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ �
           const sessionKeys = new Set(validSessionIdSet);
           records.forEach((r) => {
             if (!r.sessionId && r.date) {
+              const recIsNight = nightRx.test(String(r.shift || ''));
+              const matches = isNightFilter ? recIsNight : isWeekendFilter ? !recIsNight : true;
+              if (!matches) return;
               const dKey = new Date(new Date(r.date).getTime() + 3 * 60 * 60 * 1000).toISOString().split('T')[0];
               if (dKey && !validSessionDateSet.has(dKey)) sessionKeys.add(`legacy_${dKey}`);
             }
