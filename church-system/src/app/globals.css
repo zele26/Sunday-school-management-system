@@ -131,3 +131,39 @@ body {
   background: rgba(15, 76, 156, 0.5);
 }
 
+/* Clean A4 Print / Save-as-PDF Rules */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm 12mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .overflow-x-auto,
+  .overflow-x-hidden,
+  .overflow-y-auto {
+    overflow: visible !important;
+  }
+
+  table {
+    border-collapse: collapse;
+    width: 100%;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+
+  tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+
