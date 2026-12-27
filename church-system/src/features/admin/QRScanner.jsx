@@ -313,39 +313,100 @@ const QRScanner = () => {
   const [searchResults, setSearchResults] = useState([]);
   const [isSearching, setIsSearching] = useState(false);
 
-  // Search students by name or ID
+  // Search students by name, ID, or phone:
+  // 1) In Session Mode: 0ms instant search over the active session's cached roster (works offline & for teachers!)
+  // 2) Fallback / Supplement (when online): calls teacher+admin authorized /api/education/attendance/students/search
   useEffect(() => {
-    if (!searchTerm.trim() || searchTerm.length < 2) {
+    const q = searchTerm.trim();
+    if (!q || q.length < 2) {
       setSearchResults([]);
+      setIsSearching(false);
       return;
     }
+
+    const qLower = q.toLowerCase();
+    const tokens = qLower.split(/\s+/).filter(Boolean);
+
+    // Instant local match against active session roster (0ms, works offline)
+    const localMatches = (!manualMode && Array.isArray(sessionRoster) && sessionRoster.length > 0)
+      ? sessionRoster
+          .filter((r) => {
+            const haystack = `${r.name || ''} ${r.code || ''} ${r.phone || ''} ${r.grade || ''}`.toLowerCase();
+            return tokens.every((t) => haystack.includes(t));
+          })
+          .slice(0, 8)
+          .map((r) => ({
+            _id: r.studentId,
+            studentId: r.code || '',
+            fullName: r.name || '',
+            grade: r.grade || '',
+            statusInSession: r.status || 'Not Scanned Yet',
+            fromRoster: true,
+          }))
+      : [];
+
+    if (localMatches.length > 0) {
+      setSearchResults(localMatches);
+    }
+
+    // If offline or we already have plenty of exact session matches, no network trip needed
+    if ((typeof navigator !== 'undefined' && !navigator.onLine) || (!manualMode && localMatches.length >= 6)) {
+      setIsSearching(false);
+      return;
+    }
+
+    let cancelled = false;
     const timer = setTimeout(async () => {
       setIsSearching(true);
       try {
-        const res = await apiFetch(`/api/admin/students?search=${encodeURIComponent(searchTerm)}`);
-        if (res.ok) {
-          const data = await res.json();
-          const list = Array.isArray(data) ? data : data.students || [];
-          setSearchResults(list.slice(0, 6));
+        const res = await apiFetch(`/api/education/attendance/students/search?q=${encodeURIComponent(q)}&limit=8`);
+        if (!cancelled && res.ok) {
+          const payload = await res.json();
+          const remoteList = Array.isArray(payload) ? payload : payload.data || payload.students || [];
+          const seenIds = new Set(localMatches.map((m) => String(m._id)));
+          const merged = [...localMatches];
+          for (const s of remoteList) {
+            if (seenIds.has(String(s._id))) continue;
+            seenIds.add(String(s._id));
+            merged.push({
+              ...s,
+              fullName: [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' ').trim(),
+              fromRoster: false,
+            });
+          }
+          setSearchResults(merged.slice(0, 8));
+        } else if (!cancelled && localMatches.length === 0) {
+          setSearchResults([]);
         }
-      } catch (err) {
+      } catch {
+        if (!cancelled && localMatches.length === 0) {
+          setSearchResults([]);
+        }
       } finally {
-        setIsSearching(false);
+        if (!cancelled) setIsSearching(false);
       }
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [searchTerm]);
+    }, 200);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [searchTerm, sessionRoster, manualMode]);
 
   const handleManualStudentCheckIn = async (student, status = 'Present') => {
     setSearchTerm('');
     setSearchResults([]);
+    const displayName =
+      student.fullName ||
+      [student.firstName, student.middleName, student.lastName].filter(Boolean).join(' ').trim() ||
+      student.name ||
+      '';
     await processAttendanceRecord(
       {
         studentId: student._id,
         qrCode: student.studentId || student._id,
-        firstName: student.firstName,
-        lastName: student.lastName,
-        name: [student.firstName, student.middleName, student.lastName].filter(Boolean).join(' '),
+        firstName: student.firstName || displayName.split(' ')[0] || '',
+        lastName: student.lastName || displayName.split(' ').slice(1).join(' ') || '',
+        name: displayName,
         grade: student.grade || student.batch,
         status,
         isManual: true,
@@ -1538,12 +1599,13 @@ const QRScanner = () => {
     }
   };
 
-  // Export CSV
+  // Export CSV (properly RFC-4180 escaped for Excel with UTF-8 BOM)
   const handleExportCSV = () => {
     if (recentScans.length === 0) {
       toast.info(isAm ? 'ምንም የተመዘገበ ተማሪ የለም' : 'No recorded students in this session');
       return;
     }
+    const csvCell = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
     const headers = [
       isAm ? 'ስም' : 'Full Name',
       isAm ? 'መለያ ቁጥር' : 'Student ID',
@@ -1559,7 +1621,8 @@ const QRScanner = () => {
       s.status,
     ]);
 
-    const csvContent = '\uFEFF' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
+    const csvContent =
+      '\uFEFF' + [headers.map(csvCell).join(','), ...rows.map((e) => e.map(csvCell).join(','))].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -1568,6 +1631,7 @@ const QRScanner = () => {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   const presentCount = recentScans.filter((s) => s.status === 'Present').length;
@@ -2248,45 +2312,66 @@ const QRScanner = () => {
               />
 
               {searchResults.length > 0 && (
-                <div className="absolute top-full left-0 right-0 z-30 mt-1 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xl overflow-hidden divide-y divide-slate-100 dark:divide-slate-700">
-                  {searchResults.map((s) => (
-                    <div
-                      key={s._id}
-                      className="p-3 text-left hover:bg-blue-50 dark:hover:bg-slate-700 flex items-center justify-between text-xs"
-                    >
-                      <div>
-                        <span className="font-bold text-slate-900 dark:text-white block">
-                          {[s.firstName, s.middleName, s.lastName].filter(Boolean).join(' ')}
-                        </span>
-                        <span className="text-[10px] text-slate-400 font-mono">
-                          {s.studentId || '-'} • {formatGradeAmharic(s.grade)}
-                        </span>
+                <div className="absolute top-full left-0 right-0 z-30 mt-1 max-h-80 overflow-y-auto bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xl divide-y divide-slate-100 dark:divide-slate-700">
+                  {searchResults.map((s) => {
+                    const displayName =
+                      s.fullName || [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' ').trim();
+                    const isAlreadyMarked = ['Present', 'Late', 'Excused'].includes(s.statusInSession);
+                    return (
+                      <div
+                        key={s._id}
+                        className="p-3 text-left hover:bg-blue-50 dark:hover:bg-slate-700 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-bold text-slate-900 dark:text-white truncate">
+                              {displayName}
+                            </span>
+                            {isAlreadyMarked && (
+                              <span className="px-1.5 py-0.5 rounded-md text-[9px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300">
+                                {s.statusInSession === 'Present'
+                                  ? (isAm ? 'ተመዝግቧል' : 'Present')
+                                  : s.statusInSession === 'Late'
+                                    ? (isAm ? 'ዘግይቷል' : 'Late')
+                                    : (isAm ? 'ፈቃድ' : 'Excused')}
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[10px] text-slate-400 font-mono">
+                            {s.studentId || '-'} • {formatGradeAmharic(s.grade || s.batch)}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleManualStudentCheckIn(s, 'Present')}
+                            className="px-2.5 py-1 text-[10px] font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                          >
+                            {isAm ? 'ተገኝቷል' : 'Present'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleManualStudentCheckIn(s, 'Late')}
+                            className="px-2.5 py-1 text-[10px] font-bold rounded-lg bg-amber-500 hover:bg-amber-600 text-white cursor-pointer"
+                          >
+                            {isAm ? 'ዘግይቷል' : 'Late'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleManualStudentCheckIn(s, 'Excused')}
+                            className="px-2.5 py-1 text-[10px] font-bold rounded-lg bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
+                          >
+                            {isAm ? 'ፈቃድ' : 'Excused'}
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => handleManualStudentCheckIn(s, 'Present')}
-                          className="px-2.5 py-1 text-[10px] font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
-                        >
-                          {isAm ? 'ተገኝቷል' : 'Present'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleManualStudentCheckIn(s, 'Late')}
-                          className="px-2.5 py-1 text-[10px] font-bold rounded-lg bg-amber-500 hover:bg-amber-600 text-white cursor-pointer"
-                        >
-                          {isAm ? 'ዘግይቷል' : 'Late'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleManualStudentCheckIn(s, 'Excused')}
-                          className="px-2.5 py-1 text-[10px] font-bold rounded-lg bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
-                        >
-                          {isAm ? 'ፈቃድ' : 'Excused'}
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
+                </div>
+              )}
+              {searchTerm.trim().length >= 2 && !isSearching && searchResults.length === 0 && (
+                <div className="mt-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  {isAm ? 'ምንም ተዛማጅ ተማሪ አልተገኘም።' : 'No matching student found.'}
                 </div>
               )}
             </div>

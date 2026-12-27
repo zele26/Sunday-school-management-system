@@ -148,7 +148,17 @@ const StudentOverview = () => {
   const presentCount = attendanceRecords.filter((a) =>
     ['Present', 'present', 'Late', 'late'].includes(a.status)
   ).length;
-  const attendanceRate = totalSessions > 0 ? Math.round((presentCount / totalSessions) * 100) : null;
+  const absentCount = attendanceRecords.filter((a) =>
+    ['Absent', 'absent'].includes(a.status)
+  ).length;
+  // Approved Excused leave does not penalize attendance % (matches StudentAttendance, Reports & Telegram)
+  const countableSessions = presentCount + absentCount;
+  const attendanceRate =
+    countableSessions > 0
+      ? Math.round((presentCount / countableSessions) * 100)
+      : totalSessions > 0
+        ? 100
+        : null;
 
   const totalExams = examResults.length;
   const avgExamScore =
@@ -276,8 +286,20 @@ const StudentOverview = () => {
                   <span className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white">
                     {attendanceRate}%
                   </span>
-                  <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
-                    {attendanceRate >= 80 ? (isAmharic ? 'በጣም ጥሩ' : 'Good') : (isAmharic ? 'መካከለኛ' : 'Fair')}
+                  <span
+                    className={`text-[11px] font-bold ${
+                      attendanceRate >= 85
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : attendanceRate >= 75
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {attendanceRate >= 85
+                      ? (isAmharic ? 'በጣም ጥሩ' : 'Good')
+                      : attendanceRate >= 75
+                        ? (isAmharic ? 'መካከለኛ' : 'Fair')
+                        : (isAmharic ? 'ዝቅተኛ (<75%)' : 'At Risk')}
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">

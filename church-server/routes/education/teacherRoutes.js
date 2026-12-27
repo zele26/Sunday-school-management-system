@@ -110,11 +110,14 @@ router.get('/attendance', async (req, res) => {
       }
     }
 
-    const attendances = await Attendance.find(query)
+    const rawAttendances = await Attendance.find(query)
       .populate('student', 'firstName middleName lastName christianName photoUrl grade studentId')
       .populate('course', 'name nameAmharic grade')
-      .populate('sessionId', 'title grade sessionDate startTime endTime')
-      .sort({ date: -1, checkInTime: -1 });
+      .populate('sessionId', 'title grade sessionDate startTime endTime status')
+      .sort({ date: -1, checkInTime: -1 })
+      .lean();
+
+    const attendances = rawAttendances.filter((a) => !(a.sessionId && a.sessionId.status === 'cancelled'));
 
     res.json(attendances);
   } catch (err) {
@@ -145,15 +148,32 @@ router.get('/attendance-summary', async (req, res) => {
     const summaries = [];
 
     for (const course of courses) {
-      // Fetch all attendance records for this course
-      const courseAttendances = await Attendance.find({ course: course._id })
+      // Fetch all attendance records for this course, excluding cancelled sessions & deduplicating
+      const rawCourseAttendances = await Attendance.find({ course: course._id })
         .select('student status date sessionId')
+        .populate('sessionId', 'status sessionDate')
         .lean();
+
+      const dedupeCourseMap = new Map();
+      for (const a of rawCourseAttendances) {
+        if (a.sessionId && a.sessionId.status === 'cancelled') continue;
+        const sId = a.student?.toString();
+        if (!sId) continue;
+        const sessId = a.sessionId?._id ? a.sessionId._id.toString() : null;
+        const dateKey = a.sessionId?.sessionDate || (a.date ? new Date(a.date).toISOString().split('T')[0] : '');
+        const key = sessId ? `${sId}__${sessId}` : `${sId}__${dateKey}`;
+        if (!dedupeCourseMap.has(key)) {
+          dedupeCourseMap.set(key, a);
+        } else if (dedupeCourseMap.get(key).status === 'Absent' && a.status !== 'Absent') {
+          dedupeCourseMap.set(key, a);
+        }
+      }
+      const courseAttendances = Array.from(dedupeCourseMap.values());
 
       const uniqueSessionDays = new Set(
         courseAttendances.map((a) =>
-          a.sessionId
-            ? a.sessionId.toString()
+          a.sessionId?._id
+            ? a.sessionId._id.toString()
             : (a.date ? new Date(a.date).toISOString().split('T')[0] : '')
         ).filter(Boolean)
       );
@@ -167,13 +187,12 @@ router.get('/attendance-summary', async (req, res) => {
 
       if (students.length === 0 && course.grade) {
         const gradeNum = course.grade.match(/\d+/);
+        const escapedGrade = course.grade.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const gradeRx = gradeNum
+          ? new RegExp(`(^|[^0-9])${gradeNum[0]}([^0-9]|$)|^${escapedGrade}$`, 'i')
+          : new RegExp(`^${escapedGrade}$`, 'i');
         const studentFilter = {
-          $or: gradeNum
-            ? [
-                { grade: { $regex: new RegExp(`(${gradeNum[0]}|${course.grade})`, 'i') } },
-                { batch: { $regex: new RegExp(`(${gradeNum[0]}|${course.grade})`, 'i') } },
-              ]
-            : [{ grade: course.grade }, { batch: course.grade }],
+          $or: [{ grade: gradeRx }, { batch: gradeRx }],
         };
         if (course.studentType) {
           studentFilter.studentType = course.studentType;
@@ -203,8 +222,9 @@ router.get('/attendance-summary', async (req, res) => {
       const studentSummaries = students.map((student) => {
         const sStats = byStudent.get(student._id.toString()) || { present: 0, late: 0, excused: 0, absent: 0, total: 0 };
         const attended = sStats.present + sStats.late;
-        const denominator = Math.max(totalClasses, sStats.total);
-        const attendanceRate = denominator > 0 ? Math.round((attended / denominator) * 100) : null;
+        // Approved Excused leave does not penalize attendance %
+        const countable = Math.max(0, Math.max(totalClasses, sStats.total) - sStats.excused);
+        const attendanceRate = countable > 0 ? Math.min(100, Math.round((attended / countable) * 100)) : (sStats.total > 0 ? 100 : null);
 
         return {
           studentId: student._id,
@@ -216,7 +236,7 @@ router.get('/attendance-summary', async (req, res) => {
           excused: sStats.excused,
           absent: sStats.absent,
           attended,
-          totalClasses: denominator,
+          totalClasses: Math.max(totalClasses, sStats.total),
           attendanceRate,
           isAtRisk: attendanceRate !== null && attendanceRate < 75,
         };

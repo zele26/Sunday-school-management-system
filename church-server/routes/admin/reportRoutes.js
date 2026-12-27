@@ -57,28 +57,31 @@ const buildGradeRegex = (rawGrade) => {
   return new RegExp(escapeRegex(clean), 'i');
 };
 
-// Helper: Normalize shift query
+// Helper: Normalize shift query (regex-based to match 'night', 'Night', 'የማታ', 'የማታ ፈረቃ', etc.)
 const buildShiftFilter = (shift) => {
   if (!shift || shift === 'all') return null;
   const s = String(shift).toLowerCase().trim();
-  if (s === 'night' || s === 'የማታ' || s === 'ማታ') {
-    return { $in: ['night', 'Night', 'የማታ', 'ማታ'] };
+  const nightRx = /night|ማታ/i;
+  if (s === 'night' || s === 'የማታ' || s === 'ማታ' || s.includes('night') || s.includes('ማታ')) {
+    return nightRx;
   }
   if (s === 'weekend' || s === 'day' || s === 'የቀን' || s === 'ቀን') {
-    return { $nin: ['night', 'Night', 'የማታ', 'ማታ'] };
+    return { $not: nightRx };
   }
   return shift;
 };
 
 // Helper: Deduplicate attendance records per student + session/date (Present/Late/Excused overrides Absent)
+// and exclude any records linked to cancelled sessions.
 const deduplicateAttendanceRecords = (records) => {
   const map = new Map();
   for (const r of records) {
+    if (r.sessionId && r.sessionId.status === 'cancelled') continue;
     const sId = r.student?._id ? r.student._id.toString() : (r.student ? r.student.toString() : (r.studentName || ''));
     const sessKey = r.sessionId?._id
       ? r.sessionId._id.toString()
       : (r.sessionId ? r.sessionId.toString() : (r.session || (r.course?._id ? r.course._id.toString() : (r.course ? r.course.toString() : 'general'))));
-    const dateKey = toEthiopianDateKey(r.date);
+    const dateKey = r.sessionId?.sessionDate || toEthiopianDateKey(r.date);
     const key = r.sessionId ? `${sId}__${sessKey}` : `${sId}__${sessKey}__${dateKey}`;
 
     if (!map.has(key)) {
@@ -185,7 +188,7 @@ router.get('/overview', async (req, res) => {
       Attendance.find(query)
         .populate('student', 'firstName middleName lastName studentId grade batch studentType shift studentPhone contactPhone telegramChatId')
         .populate('course', 'name code')
-        .populate('sessionId', 'title grade sessionDate startTime endTime')
+        .populate('sessionId', 'title grade sessionDate startTime endTime status')
         .sort({ date: -1, checkInTime: -1 })
         .lean(),
       Student.countDocuments(studentCountQuery),
@@ -292,27 +295,33 @@ router.get('/overview', async (req, res) => {
 
     const totalRecords = records.length;
     const attendedTotal = present + late;
-    const effectiveDenomAll = Math.max(1, totalRecords - excused);
-    const attendanceRate = totalRecords > 0 ? Math.round((attendedTotal / totalRecords) * 100) : 0;
-    const effectiveAttendanceRate = totalRecords > 0 ? Math.round((attendedTotal / effectiveDenomAll) * 100) : 0;
-    const onTimeRate = totalRecords > 0 ? Math.round((present / totalRecords) * 100) : 0;
+    const countableAll = present + late + absent;
+    const attendanceRate = countableAll > 0 ? Math.round((attendedTotal / countableAll) * 100) : (totalRecords > 0 ? 100 : 0);
+    const effectiveAttendanceRate = attendanceRate;
+    const onTimeRate = countableAll > 0 ? Math.round((present / countableAll) * 100) : (totalRecords > 0 ? 100 : 0);
 
     const byGrade = Array.from(gradeMap.values())
-      .map((g) => ({
-        ...g,
-        attended: g.present + g.late,
-        rate: g.total > 0 ? Math.round(((g.present + g.late) / g.total) * 100) : 0,
-      }))
+      .map((g) => {
+        const gCountable = g.present + g.late + g.absent;
+        return {
+          ...g,
+          attended: g.present + g.late,
+          rate: gCountable > 0 ? Math.round(((g.present + g.late) / gCountable) * 100) : (g.total > 0 ? 100 : 0),
+        };
+      })
       .sort((a, b) => a.grade.localeCompare(b.grade, undefined, { numeric: true }));
 
     const dailyTrend = Array.from(dailyMap.values())
       .sort((a, b) => a.date.localeCompare(b.date))
       .slice(-14)
-      .map((d) => ({
-        ...d,
-        attended: d.present + d.late,
-        rate: d.total > 0 ? Math.round(((d.present + d.late) / d.total) * 100) : 0,
-      }));
+      .map((d) => {
+        const dCountable = d.present + d.late + d.absent;
+        return {
+          ...d,
+          attended: d.present + d.late,
+          rate: dCountable > 0 ? Math.round(((d.present + d.late) / dCountable) * 100) : (d.total > 0 ? 100 : 0),
+        };
+      });
 
     const studentStatsList = Array.from(studentMap.values()).map((s) => {
       const attended = s.present + s.late;
@@ -403,7 +412,7 @@ router.get('/student/:studentId', async (req, res) => {
       Attendance.find({ student: studentObjId, ...dateFilter })
         .populate('course', 'name code')
         .populate('teacher', 'fullName')
-        .populate('sessionId', 'title grade sessionDate startTime endTime')
+        .populate('sessionId', 'title grade sessionDate startTime endTime status')
         .sort({ date: -1, checkInTime: -1 })
         .lean(),
     ]);
@@ -1218,7 +1227,7 @@ router.get('/date', async (req, res) => {
       .populate('student', 'firstName middleName lastName studentId grade studentType shift')
       .populate('course', 'name code')
       .populate('teacher', 'fullName')
-      .populate('sessionId', 'title grade startTime endTime')
+      .populate('sessionId', 'title grade sessionDate startTime endTime status')
       .sort({ checkInTime: -1, date: 1 })
       .lean();
 
@@ -1247,8 +1256,9 @@ router.get('/date', async (req, res) => {
     const totalExcused = formattedRecords.filter((r) => r.status === 'Excused').length;
     const totalAbsent = formattedRecords.filter((r) => r.status === 'Absent').length;
     const totalRecords = formattedRecords.length;
+    const countable = totalPresentOnly + totalLate + totalAbsent;
     const attendanceRate =
-      totalRecords > 0 ? Math.round(((totalPresentOnly + totalLate) / totalRecords) * 100) : 0;
+      countable > 0 ? Math.round(((totalPresentOnly + totalLate) / countable) * 100) : (totalRecords > 0 ? 100 : 0);
 
     res.json({
       success: true,

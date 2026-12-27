@@ -829,10 +829,11 @@ router.get('/report', authorize('admin', 'teacher'), async (req, res) => {
     }
     if (shift && shift !== 'all') {
       const sNorm = String(shift).toLowerCase().trim();
-      if (sNorm === 'night' || sNorm === 'የማታ' || sNorm === 'ማታ') {
-        andConditions.push({ shift: { $in: ['night', 'Night', 'የማታ', 'ማታ'] } });
+      const nightRx = /night|ማታ/i;
+      if (sNorm === 'night' || sNorm === 'የማታ' || sNorm === 'ማታ' || sNorm.includes('night') || sNorm.includes('ማታ')) {
+        andConditions.push({ shift: nightRx });
       } else if (sNorm === 'weekend' || sNorm === 'day' || sNorm === 'የቀን' || sNorm === 'ቀን') {
-        andConditions.push({ shift: { $nin: ['night', 'Night', 'የማታ', 'ማታ'] } });
+        andConditions.push({ shift: { $not: nightRx } });
       } else {
         andConditions.push({ shift });
       }
@@ -952,6 +953,61 @@ router.get('/report', authorize('admin', 'teacher'), async (req, res) => {
   }
 });
 
+// ---------- Quick student search for manual attendance / QR fallback (Admin, Teacher, Attendance Taker) ----------
+router.get('/students/search', authorize('admin', 'teacher', 'attendance:scan'), async (req, res) => {
+  try {
+    const q = String(req.query.q || req.query.search || '').trim();
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 25, 1), 60);
+    if (!q) {
+      return res.json({ success: true, data: [] });
+    }
+    const rx = new RegExp(escapeRegex(q), 'i');
+    const tokens = q.split(/\s+/).filter(Boolean);
+    const searchOr = [
+      { firstName: rx },
+      { middleName: rx },
+      { lastName: rx },
+      { christianName: rx },
+      { studentId: rx },
+      { studentPhone: rx },
+      { contactPhone: rx },
+      { phone: rx },
+    ];
+    const query =
+      tokens.length >= 2
+        ? {
+            $or: [
+              ...searchOr,
+              {
+                $and: tokens.map((tok) => {
+                  const tRx = new RegExp(escapeRegex(tok), 'i');
+                  return {
+                    $or: [
+                      { firstName: tRx },
+                      { middleName: tRx },
+                      { lastName: tRx },
+                      { studentId: tRx },
+                    ],
+                  };
+                }),
+              },
+            ],
+          }
+        : { $or: searchOr };
+
+    const students = await StudentProfile.find(query)
+      .select('_id studentId firstName middleName lastName christianName grade batch shift studentType photoUrl')
+      .sort({ firstName: 1, middleName: 1 })
+      .limit(limit)
+      .lean();
+
+    res.json({ success: true, data: students });
+  } catch (err) {
+    console.error('Attendance student search error:', err);
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
 // ---------- Get attendance by student ID ----------
 router.get('/student/:studentId', authorize('admin', 'teacher'), async (req, res) => {
   try {
@@ -988,24 +1044,58 @@ router.get('/student/:studentId', authorize('admin', 'teacher'), async (req, res
       : { studentName: studentId };
 
     if (courseId && mongoose.Types.ObjectId.isValid(courseId)) query.course = courseId;
-    if (startDate && endDate) {
-      query.date = { $gte: new Date(startDate), $lte: new Date(endDate) };
+    if (startDate || endDate) {
+      const dateQuery = {};
+      if (startDate) {
+        const sRange = getEatDayRange(startDate);
+        dateQuery.$gte = sRange.start;
+      }
+      if (endDate) {
+        const eRange = getEatDayRange(endDate);
+        dateQuery.$lte = eRange.end;
+      }
+      query.date = dateQuery;
     }
 
-    const attendances = await Attendance.find(query)
+    const rawAttendances = await Attendance.find(query)
       .populate('course', 'name')
       .populate('teacher', 'fullName')
-      .sort({ date: -1 });
+      .populate('sessionId', 'title grade sessionDate startTime endTime status')
+      .sort({ date: -1, updatedAt: -1 })
+      .lean();
+
+    // Filter out cancelled sessions & deduplicate (Present/Late/Excused overrides Absent)
+    const dedupeMap = new Map();
+    for (const a of rawAttendances) {
+      if (a.sessionId && a.sessionId.status === 'cancelled') continue;
+      const sessKey = a.sessionId?._id
+        ? a.sessionId._id.toString()
+        : (a.session || a.course?._id?.toString() || 'general');
+      const dateKey = a.sessionId?.sessionDate || (a.date ? new Date(a.date).toISOString().slice(0, 10) : '');
+      const key = a.sessionId?._id ? sessKey : `${sessKey}__${dateKey}`;
+      if (!dedupeMap.has(key)) {
+        dedupeMap.set(key, a);
+      } else if (dedupeMap.get(key).status === 'Absent' && a.status !== 'Absent') {
+        dedupeMap.set(key, a);
+      }
+    }
+    const attendances = Array.from(dedupeMap.values());
+
+    const presentCount = attendances.filter(a => a.status === 'Present').length;
+    const lateCount = attendances.filter(a => a.status === 'Late').length;
+    const absentCount = attendances.filter(a => a.status === 'Absent').length;
+    const excusedCount = attendances.filter(a => a.status === 'Excused').length;
+    const countable = presentCount + lateCount + absentCount;
 
     const stats = {
       total: attendances.length,
-      present: attendances.filter(a => a.status === 'Present').length,
-      absent: attendances.filter(a => a.status === 'Absent').length,
-      late: attendances.filter(a => a.status === 'Late').length,
-      excused: attendances.filter(a => a.status === 'Excused').length,
-      attendanceRate: attendances.length > 0 
-        ? ((attendances.filter(a => a.status === 'Present' || a.status === 'Late').length / attendances.length) * 100).toFixed(2)
-        : 0,
+      present: presentCount,
+      absent: absentCount,
+      late: lateCount,
+      excused: excusedCount,
+      attendanceRate: countable > 0
+        ? (((presentCount + lateCount) / countable) * 100).toFixed(2)
+        : (attendances.length > 0 ? '100.00' : 0),
     };
 
     res.json({
@@ -1040,10 +1130,29 @@ router.get('/today', authorize('admin', 'teacher'), async (req, res) => {
       ];
     }
 
-    const attendances = await Attendance.find(query)
+    const rawAttendances = await Attendance.find(query)
       .populate('student', 'firstName middleName lastName grade')
       .populate('course', 'name')
-      .populate('sessionId', 'title grade sessionDate startTime endTime sessionType');
+      .populate('sessionId', 'title grade sessionDate startTime endTime sessionType status')
+      .sort({ checkInTime: -1, updatedAt: -1 })
+      .lean();
+
+    // Filter out cancelled sessions & deduplicate per student + session
+    const dedupeMap = new Map();
+    for (const att of rawAttendances) {
+      if (att.sessionId && att.sessionId.status === 'cancelled') continue;
+      const sId = att.student?._id ? att.student._id.toString() : (att.studentName || att._id.toString());
+      const sessKey = att.sessionId?._id
+        ? att.sessionId._id.toString()
+        : (att.session || att.course?._id?.toString() || 'general');
+      const key = `${sId}__${sessKey}`;
+      if (!dedupeMap.has(key)) {
+        dedupeMap.set(key, att);
+      } else if (dedupeMap.get(key).status === 'Absent' && att.status !== 'Absent') {
+        dedupeMap.set(key, att);
+      }
+    }
+    const attendances = Array.from(dedupeMap.values());
 
     const grouped = {};
     attendances.forEach(att => {
