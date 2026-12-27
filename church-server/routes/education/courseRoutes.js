@@ -75,6 +75,105 @@ const normalizeCourseGrade = (val) => {
   return s;
 };
 
+// POST /api/education/courses/bulk – assign 1 or more courses across multiple grades in one click
+router.post('/bulk', authorize(...COURSE_ADMIN_ROLES), async (req, res) => {
+  try {
+    const {
+      names = [],
+      grades = [],
+      studentType = 'regular',
+      teacher = '',
+      description = '',
+      appendGradeToName = false,
+    } = req.body;
+
+    const cleanNames = Array.isArray(names)
+      ? Array.from(new Set(names.map((n) => String(n || '').trim()).filter(Boolean)))
+      : [];
+    const cleanGrades = Array.isArray(grades)
+      ? Array.from(new Set(grades.map(normalizeCourseGrade).filter(Boolean)))
+      : [];
+
+    if (cleanNames.length === 0) {
+      return res.status(400).json({ success: false, message: 'እባክዎ ቢያንስ አንድ የኮርስ ስም ያስገቡ (At least one course name is required)' });
+    }
+    if (cleanGrades.length === 0) {
+      return res.status(400).json({ success: false, message: 'እባክዎ ቢያንስ አንድ ክፍል ይምረጡ (At least one grade is required)' });
+    }
+    if (cleanNames.length * cleanGrades.length > 120) {
+      return res.status(400).json({ success: false, message: 'በአንድ ጊዜ እስከ 120 ኮርሶች ብቻ መፍጠር ይቻላል።' });
+    }
+
+    // Resolve teacher User ID if provided
+    let resolvedTeacher = undefined;
+    if (teacher && mongoose.Types.ObjectId.isValid(teacher)) {
+      const teacherDoc = await Teacher.findById(teacher);
+      resolvedTeacher = teacherDoc?.userId || teacher;
+    }
+
+    // Check existing courses in the selected grades to avoid accidental duplicates
+    const existing = await EducationCourse.find({
+      grade: { $in: cleanGrades },
+      studentType,
+    })
+      .select('name grade')
+      .lean();
+
+    const existingKeys = new Set(
+      existing.map((c) => `${String(c.name || '').trim().toLowerCase()}::${c.grade}`)
+    );
+
+    const created = [];
+    let skippedCount = 0;
+
+    for (const grade of cleanGrades) {
+      const gradeNum = String(grade).match(/\d+/)?.[0];
+      const gradeAm = gradeNum ? `${gradeNum}ኛ ክፍል` : grade;
+
+      for (const baseName of cleanNames) {
+        const finalName = appendGradeToName ? `${baseName} (${gradeAm})` : baseName;
+        const key = `${finalName.toLowerCase()}::${grade}`;
+        if (existingKeys.has(key)) {
+          skippedCount++;
+          continue;
+        }
+        existingKeys.add(key);
+
+        const doc = await EducationCourse.create({
+          name: finalName,
+          description: String(description || '').trim(),
+          studentType,
+          grade,
+          status: 'active',
+          ...(resolvedTeacher ? { teacher: resolvedTeacher } : {}),
+        });
+        created.push(doc);
+
+        if (resolvedTeacher) {
+          await Teacher.updateOne(
+            { userId: resolvedTeacher },
+            { $addToSet: { coursesTaught: finalName } }
+          ).catch(() => {});
+        }
+      }
+    }
+
+    res.status(201).json({
+      success: true,
+      createdCount: created.length,
+      skippedCount,
+      courses: created,
+      message:
+        created.length > 0
+          ? `${created.length} ኮርስ(ሶች) በተሳካ ሁኔታ ተመድበዋል!${skippedCount > 0 ? ` (${skippedCount} ቀድመው የነበሩ ተዘለዋል)` : ''}`
+          : 'ሁሉም የተመረጡት ኮርሶች ቀድመው ተመድበዋል።',
+    });
+  } catch (err) {
+    console.error('Bulk create courses error:', err);
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
 // POST /api/education/courses – create course (admin / superadmin / department_admin)
 router.post('/', authorize(...COURSE_ADMIN_ROLES), async (req, res) => {
   try {
