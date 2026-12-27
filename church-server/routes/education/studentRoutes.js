@@ -4,6 +4,7 @@ const router = express.Router();
 const { protect } = require('../../middleware/auth');
 const Student = require('../../models/Student');
 const Attendance = require('../../models/education/Attendance');
+const ClassSession = require('../../models/education/ClassSession');
 const Lesson = require('../../models/education/Lesson');
 const ExamResult = require('../../models/education/ExamResult');
 
@@ -178,28 +179,48 @@ const getStudentAttendance = async (req, res) => {
   try {
     const rawAttendance = await Attendance.find({ student: req.student._id })
       .populate('course', 'name nameAmharic grade')
-      .populate('sessionId', 'title grade sessionDate startTime endTime sessionType status')
-      .sort({ date: -1, checkInTime: -1 });
+      .sort({ date: -1, checkInTime: -1 })
+      .lean();
+
+    // Resolve ClassSessions by explicit ID map so records pointing to deleted OR cancelled sessions are excluded!
+    const sessionIds = Array.from(
+      new Set(rawAttendance.map((a) => (a.sessionId ? a.sessionId.toString() : null)).filter(Boolean))
+    );
+    const sessions = sessionIds.length > 0
+      ? await ClassSession.find({ _id: { $in: sessionIds } })
+          .select('_id title grade sessionDate startTime endTime shift sessionType status')
+          .lean()
+      : [];
+    const sessionById = new Map(sessions.map((s) => [s._id.toString(), s]));
 
     // Deduplicate conflicting records for the same session/date (prioritize Present/Late/Excused over Absent)
-    // and exclude any records belonging to cancelled sessions.
     const dedupeMap = new Map();
     for (const a of rawAttendance) {
-      if (a.sessionId && a.sessionId.status === 'cancelled') continue;
-      const sessKey = a.sessionId?._id
-        ? a.sessionId._id.toString()
+      let resolvedSession = null;
+      if (a.sessionId) {
+        resolvedSession = sessionById.get(a.sessionId.toString()) || null;
+        // Skip orphaned records whose ClassSession was deleted OR cancelled
+        if (!resolvedSession || resolvedSession.status === 'cancelled') continue;
+      }
+
+      const hydrated = {
+        ...a,
+        sessionId: resolvedSession,
+      };
+      const sessKey = resolvedSession
+        ? resolvedSession._id.toString()
         : (a.session || a.course?._id?.toString() || (a.date ? new Date(a.date).toISOString().split('T')[0] : a._id.toString()));
-      const dateKey = a.sessionId?.sessionDate
-        ? a.sessionId.sessionDate
+      const dateKey = resolvedSession?.sessionDate
+        ? resolvedSession.sessionDate
         : (a.date ? new Date(a.date).toISOString().split('T')[0] : '');
-      const key = `${sessKey}__${dateKey}`;
+      const key = resolvedSession ? sessKey : `${sessKey}__${dateKey}`;
 
       if (!dedupeMap.has(key)) {
-        dedupeMap.set(key, a);
+        dedupeMap.set(key, hydrated);
       } else {
         const existing = dedupeMap.get(key);
-        if (existing.status === 'Absent' && a.status !== 'Absent') {
-          dedupeMap.set(key, a);
+        if (existing.status === 'Absent' && hydrated.status !== 'Absent') {
+          dedupeMap.set(key, hydrated);
         }
       }
     }

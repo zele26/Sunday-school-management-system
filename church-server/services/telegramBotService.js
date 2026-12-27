@@ -1211,15 +1211,36 @@ const initTelegramBot = async () => {
           periodLabel = 'ያለፉት 30 ቀናት (Last 30 Days)';
         }
 
+        const ClassSession = require('../models/education/ClassSession');
         const rawLogs = await Attendance.find(query)
-          .populate('sessionId', 'title grade sessionDate startTime status')
           .populate('course', 'name code')
           .sort({ date: -1, checkInTime: -1 })
           .lean()
           .catch(() => []);
 
-        // Exclude any records belonging to cancelled sessions
-        const activeLogs = rawLogs.filter((l) => l.sessionId?.status !== 'cancelled');
+        // Resolve ClassSessions by explicit ID map so records belonging to deleted OR cancelled sessions are excluded!
+        const sessIds = Array.from(
+          new Set(rawLogs.map((l) => (l.sessionId ? l.sessionId.toString() : null)).filter(Boolean))
+        );
+        const sessions = sessIds.length > 0
+          ? await ClassSession.find({ _id: { $in: sessIds } })
+              .select('_id title grade sessionDate startTime shift status')
+              .lean()
+              .catch(() => [])
+          : [];
+        const sessionById = new Map(sessions.map((s) => [s._id.toString(), s]));
+
+        const activeLogs = [];
+        for (const l of rawLogs) {
+          if (l.sessionId) {
+            const resolved = sessionById.get(l.sessionId.toString()) || null;
+            if (!resolved || resolved.status === 'cancelled') continue;
+            activeLogs.push({ ...l, sessionId: resolved });
+          } else {
+            activeLogs.push(l);
+          }
+        }
+
         const logs = deduplicateBotAttendance(activeLogs);
         const total = logs.length;
         const present = logs.filter((l) => String(l.status || '').toLowerCase() === 'present').length;
@@ -1234,6 +1255,21 @@ const initTelegramBot = async () => {
         const progressBar = generateProgressBar(rate, 10);
         const fullName = [student.firstName, student.middleName, student.lastName].filter(Boolean).join(' ').trim();
 
+        // Detect shift-transfer history (e.g. Night -> Weekend) so student sees current vs previous shift clearly
+        const nightRx = /night|ማታ/i;
+        const weekendBucket = { att: 0, abs: 0, tot: 0 };
+        const nightBucket = { att: 0, abs: 0, tot: 0 };
+        for (const l of logs) {
+          const recShift = l.sessionId?.shift || l.shift || '';
+          const b = nightRx.test(String(recShift)) ? nightBucket : weekendBucket;
+          b.tot++;
+          const st = String(l.status || '').toLowerCase();
+          if (st === 'present' || st === 'late') b.att++;
+          else if (st === 'absent') b.abs++;
+        }
+        const hasBothShifts = weekendBucket.tot > 0 && nightBucket.tot > 0;
+        const currentIsNight = nightRx.test(String(student.shift || ''));
+
         let msg = `╭──────────────────────────────╮\n`;
         msg += `   📅 *የዕለታዊ ክትትል ሁኔታ (Attendance)* 📅\n`;
         msg += `╰──────────────────────────────╯\n\n`;
@@ -1244,6 +1280,15 @@ const initTelegramBot = async () => {
         if (late > 0) msg += `🟡 *የዘገዩ (Late)፦* ${late} ቀናት\n`;
         if (excused > 0) msg += `🔵 *በፈቃድ የቀሩ (Excused)፦* ${excused} ቀናት\n`;
         if (absent > 0) msg += `🔴 *ያልተገኙ (Absent)፦* ${absent} ቀናት\n`;
+        if (hasBothShifts) {
+          const wkCountable = weekendBucket.att + weekendBucket.abs;
+          const ntCountable = nightBucket.att + nightBucket.abs;
+          const wkRate = wkCountable > 0 ? Math.round((weekendBucket.att / wkCountable) * 100) : 100;
+          const ntRate = ntCountable > 0 ? Math.round((nightBucket.att / ntCountable) * 100) : 100;
+          msg += `\n🔄 *በፈረቃ ዝርዝር (የፈረቃ ቅያሬ)፦*\n`;
+          msg += `• ☀️ የቀን/ቅዳሜና እሁድ${!currentIsNight ? ' (አሁን)' : ' (የቀድሞ)'}፦ *${wkRate}%* (${weekendBucket.att}/${weekendBucket.tot})\n`;
+          msg += `• 🌙 የማታ${currentIsNight ? ' (አሁን)' : ' (የቀድሞ)'}፦ *${ntRate}%* (${nightBucket.att}/${nightBucket.tot})\n`;
+        }
         msg += `\n📈 *የተገኝነት ምጣኔ፦* *${rate}%*\n`;
         msg += `\`${progressBar}\`\n`;
 
