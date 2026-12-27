@@ -117,6 +117,16 @@ const notifyResourceToTelegramGroups = async (resource) => {
         }).catch(() => ({ sentGroups: 0 }));
         totalSentGroups += res?.sentGroups || 0;
       }
+    } else if (resource.audience === 'Course' && resource.course?.grade) {
+      const res = await sendMessageToGroups({
+        messageText,
+        targetGrade: resource.course.grade,
+        targetShift,
+        sendToGroups: true,
+        sendToDirectStudents: false,
+        parseMode: 'HTML',
+      }).catch(() => ({ sentGroups: 0 }));
+      totalSentGroups += res?.sentGroups || 0;
     } else if (resource.audience === 'All') {
       const res = await sendMessageToGroups({
         messageText,
@@ -453,7 +463,23 @@ exports.getStudentResources = async (req, res) => {
       : /night|ማታ/i.test(String(student.shift || ''))
       ? 'night'
       : 'weekend';
+
+    // Include BOTH explicitly assigned courses AND active courses matching the student's grade
     const studentCourseIds = new Set((student.courses || []).map((c) => c.toString()));
+    if (studentGradeNum && studentShift !== 'distance') {
+      const gradeCourses = await Course.find({
+        grade: `Grade ${studentGradeNum}`,
+        studentType: { $ne: 'distance' },
+        status: { $in: ['active', 'Active', undefined, null] },
+      })
+        .select('_id')
+        .lean();
+      for (const gc of gradeCourses) {
+        if (gc?._id) studentCourseIds.add(gc._id.toString());
+      }
+    }
+
+    const requestedCourseId = req.query.courseId ? String(req.query.courseId).trim() : '';
 
     const allPublished = await Resource.find({
       status: 'Approved',
@@ -469,6 +495,13 @@ exports.getStudentResources = async (req, res) => {
       const rShift = String(r.targetShift || 'all').toLowerCase();
       if (rShift !== 'all' && rShift !== studentShift) {
         return false;
+      }
+
+      // If a specific courseId filter was requested, ONLY show resources linked to that exact course
+      if (requestedCourseId) {
+        if (!studentCourseIds.has(requestedCourseId)) return false;
+        const cId = (r.course?._id || r.course || '').toString();
+        return cId === requestedCourseId;
       }
 
       if (r.audience === 'All') return true;

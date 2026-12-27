@@ -15,6 +15,8 @@ import {
   QrCode,
   X,
   FileCheck,
+  FileText,
+  ClipboardCheck,
   User,
   Clock,
 } from 'lucide-react';
@@ -39,6 +41,8 @@ const StudentOverview = () => {
   const [announcements, setAnnouncements] = useState([]);
   const [certificates, setCertificates] = useState([]);
   const [periodicReports, setPeriodicReports] = useState([]);
+  const [resources, setResources] = useState([]);
+  const [availableExams, setAvailableExams] = useState([]);
   const [activeCertModal, setActiveCertModal] = useState(null);
   const [showQrModal, setShowQrModal] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -57,6 +61,8 @@ const StudentOverview = () => {
           certRes,
           annRes,
           periodicRes,
+          resourcesRes,
+          examsRes,
         ] = await Promise.allSettled([
           apiFetch('/api/student/profile'),
           apiFetch('/api/student/courses'),
@@ -66,6 +72,8 @@ const StudentOverview = () => {
           apiFetch('/api/education/distance/certificates/my-certificates'),
           apiFetch('/api/announcements?limit=4'),
           apiFetch('/api/student/periodic-reports'),
+          apiFetch('/api/resources/student/my'),
+          apiFetch('/api/quizzes'),
         ]);
 
         if (!isMounted) return;
@@ -121,6 +129,16 @@ const StudentOverview = () => {
         if (periodicRes.status === 'fulfilled' && periodicRes.value.ok) {
           const pData = await periodicRes.value.json();
           if (Array.isArray(pData?.reports)) setPeriodicReports(pData.reports);
+        }
+
+        // 8. Student Learning Resources & Available Exams
+        if (resourcesRes.status === 'fulfilled' && resourcesRes.value.ok) {
+          const rData = await resourcesRes.value.json();
+          if (Array.isArray(rData)) setResources(rData);
+        }
+        if (examsRes.status === 'fulfilled' && examsRes.value.ok) {
+          const eData = await examsRes.value.json();
+          if (Array.isArray(eData)) setAvailableExams(eData);
         }
       } catch (err) {
         console.warn('Student Overview data loading error:', err);
@@ -561,6 +579,173 @@ const StudentOverview = () => {
           </div>
         </FadeIn>
       )}
+
+      {/* 🌟 3.5 PROMINENT LEARNING RESOURCES & EXAMS QUICK HUB (Easy to locate on Home Dashboard) */}
+      <FadeIn delay={0.08}>
+        <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {/* Learning Resources Card */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between gap-4">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-[#1657b8] dark:text-blue-400 flex items-center justify-center shrink-0">
+                  <FileText className="w-4.5 h-4.5" />
+                </div>
+                <div>
+                  <h3 className="font-black text-sm sm:text-base text-slate-900 dark:text-white leading-tight">
+                    {isAmharic ? '📚 የመማሪያ ማቴሪያሎች' : '📚 Learning Resources'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {isAmharic
+                      ? `${resources.length} የክፍልዎ መጻሕፍት፣ ፒዲኤፍ እና ቪዲዮዎች`
+                      : `${resources.length} materials for your grade`}
+                  </p>
+                </div>
+              </div>
+              <Link
+                to="/dashboard/resources"
+                className="text-xs font-bold text-[#1657b8] dark:text-blue-400 hover:underline flex items-center gap-1 shrink-0"
+              >
+                <span>{isAmharic ? 'ሁሉንም እይ' : 'View All'}</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
+            </div>
+
+            {resources.length > 0 ? (
+              <div className="space-y-2">
+                {resources.slice(0, 3).map((resItem) => (
+                  <Link
+                    key={resItem._id}
+                    to={
+                      resItem.course?._id
+                        ? `/dashboard/resources?courseId=${encodeURIComponent(resItem.course._id)}&courseName=${encodeURIComponent(resItem.course.name || '')}`
+                        : '/dashboard/resources'
+                    }
+                    className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 hover:bg-blue-50/70 dark:hover:bg-blue-950/40 border border-slate-100 dark:border-slate-700/70 transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-800 dark:text-white truncate">
+                        {resItem.title}
+                      </p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                        {resItem.course?.name
+                          ? `📘 ${resItem.course.name}`
+                          : resItem.audience === 'All'
+                          ? '🌍 ለሁሉም ክፍሎች'
+                          : '🏫 የክፍል ማቴሪያል'}{' '}
+                        • {resItem.resourceType || 'PDF'}
+                      </p>
+                    </div>
+                    <span className="text-[11px] font-bold text-[#1657b8] dark:text-blue-400 shrink-0">
+                      {isAmharic ? 'ክፈት →' : 'Open →'}
+                    </span>
+                  </Link>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-400 py-3 text-center">
+                {isAmharic
+                  ? 'አዲስ የመማሪያ ማቴሪያሎች ሲጫኑ እዚህ ወዲያውኑ ይታያሉ።'
+                  : 'New learning materials will appear here.'}
+              </p>
+            )}
+
+            <Link
+              to="/dashboard/resources"
+              className="w-full py-2.5 rounded-xl bg-[#1657b8] hover:bg-[#124796] text-white text-xs font-bold text-center transition-colors"
+            >
+              {isAmharic ? '📚 ወደ ማቴሪያሎች ገጽ ሂድ' : '📚 Open Resources Library'}
+            </Link>
+          </div>
+
+          {/* Student Exams Card */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between gap-4">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                  <ClipboardCheck className="w-4.5 h-4.5" />
+                </div>
+                <div>
+                  <h3 className="font-black text-sm sm:text-base text-slate-900 dark:text-white leading-tight">
+                    {isAmharic ? '📝 የእኔ ፈተናዎች' : '📝 My Exams'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {(() => {
+                      const todo = availableExams.filter((e) => e.canTake && (e.myAttempts || 0) === 0).length;
+                      return isAmharic
+                        ? todo > 0
+                          ? `${todo} አዲስ የሚወሰድ ፈተና አለ`
+                          : `${availableExams.length} የተመደቡ ፈተናዎች`
+                        : todo > 0
+                        ? `${todo} new exam(s) ready to take`
+                        : `${availableExams.length} assigned exams`;
+                    })()}
+                  </p>
+                </div>
+              </div>
+              <Link
+                to="/dashboard/exams"
+                className="text-xs font-bold text-[#1657b8] dark:text-blue-400 hover:underline flex items-center gap-1 shrink-0"
+              >
+                <span>{isAmharic ? 'ሁሉንም እይ' : 'View All'}</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
+            </div>
+
+            {availableExams.length > 0 ? (
+              <div className="space-y-2">
+                {availableExams.slice(0, 3).map((ex) => {
+                  const done = (ex.myAttempts || 0) > 0;
+                  return (
+                    <Link
+                      key={ex._id}
+                      to={ex.canTake ? `/dashboard/exams/${ex._id}` : '/dashboard/exams'}
+                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 hover:bg-amber-50/70 dark:hover:bg-amber-950/30 border border-slate-100 dark:border-slate-700/70 transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-800 dark:text-white truncate">
+                          {ex.title}
+                        </p>
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                          {ex.questionCount} {isAmharic ? 'ጥያቄ' : 'questions'}
+                          {ex.duration > 0 ? ` • ${ex.duration} ${isAmharic ? 'ደቂቃ' : 'min'}` : ''}
+                        </p>
+                      </div>
+                      {done && ex.latestResult ? (
+                        <span
+                          className={`text-[11px] font-black px-2 py-0.5 rounded-lg shrink-0 ${
+                            ex.latestResult.passed
+                              ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {ex.latestResult.percentage}%
+                        </span>
+                      ) : (
+                        <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400 shrink-0">
+                          {isAmharic ? 'ጀምር →' : 'Start →'}
+                        </span>
+                      )}
+                    </Link>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-400 py-3 text-center">
+                {isAmharic
+                  ? 'መምህራን ፈተና ሲያዘጋጁ እዚህ ወዲያውኑ ይታያል።'
+                  : 'Assigned exams will appear here.'}
+              </p>
+            )}
+
+            <Link
+              to="/dashboard/exams"
+              className="w-full py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black text-center transition-colors"
+            >
+              {isAmharic ? '📝 ወደ ፈተናዎች ገጽ ሂድ' : '📝 Open Exams'}
+            </Link>
+          </div>
+        </section>
+      </FadeIn>
 
       {/* 🌟 4. MAIN WORKSPACE (2-COLUMN CONCISE LAYOUT) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

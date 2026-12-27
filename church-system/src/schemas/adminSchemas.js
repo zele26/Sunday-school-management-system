@@ -4,8 +4,9 @@ const phoneRegex = /^(?:\+251|0)?[79]\d{8}$|^\d{10}$/;
 
 export const courseModalSchema = z.object({
   name: z.string().trim().min(1, 'የኮርስ ስም ያስገቡ'),
+  description: z.string().optional().or(z.literal('')),
   studentType: z.string().default('regular'),
-  grade: z.string().default('Grade 7'),
+  grade: z.string().default('Grade 1'),
   bibleTheme: z.string().optional().or(z.literal('')),
   teacher: z.string().optional().or(z.literal('')),
   dayOfWeek: z.string().optional().or(z.literal('')),
