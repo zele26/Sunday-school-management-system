@@ -591,6 +591,13 @@ const findLinkedStudent = async (chatId, userPhone = null) => {
       if (student) {
         student.telegramChatId = String(chatId);
         await student.save().catch(() => {});
+        // Also sync telegramChatId onto matching User account(s) so Admin/Teacher Telegram DM reports work automatically!
+        const userMatchOr = [{ phone: phoneRegex }];
+        if (student.userId) userMatchOr.push({ _id: student.userId._id || student.userId });
+        await User.updateMany(
+          { $or: userMatchOr },
+          { $set: { telegramChatId: String(chatId) } }
+        ).catch(() => {});
         return student;
       }
 
@@ -3772,17 +3779,65 @@ const sendAttendanceReportToTelegram = async ({
   let sentGroups = 0;
   const errors = [];
 
-  // 1. Send to Admin's linked Telegram DM (or fallback to TELEGRAM_ADMIN_IDS)
+  // 1. Send to Admin's linked Telegram DM (checks User -> phone-linked Student/User -> TELEGRAM_ADMIN_IDS)
   if (sendToSelf) {
     const adminChatIds = new Set();
+    let dbUser = null;
     if (adminUser?.telegramChatId) {
       adminChatIds.add(String(adminUser.telegramChatId));
     } else if (adminUser?._id || adminUser?.id) {
-      const dbUser = await User.findById(adminUser._id || adminUser.id).select('telegramChatId').lean().catch(() => null);
+      dbUser = await User.findById(adminUser._id || adminUser.id).select('telegramChatId phone email studentProfileId').lean().catch(() => null);
       if (dbUser?.telegramChatId) adminChatIds.add(String(dbUser.telegramChatId));
     }
+
+    // If Admin's User.telegramChatId isn't saved yet (e.g. Super Admin is also a Student!),
+    // look up by userId, studentProfileId, email, or phone in Student/User & auto-sync it!
     if (adminChatIds.size === 0) {
-      const envAdmins = (process.env.TELEGRAM_ADMIN_IDS || '')
+      const adminId = adminUser?._id || adminUser?.id || null;
+      const adminPhone = dbUser?.phone || adminUser?.phone || '';
+      const adminEmail = (dbUser?.email || adminUser?.email || '').trim().toLowerCase();
+      const digits = normalizePhoneDigits(adminPhone);
+      const phoneRx = digits.length >= 8 ? new RegExp(digits + '$') : null;
+
+      const stuOr = [];
+      if (adminId) stuOr.push({ userId: adminId });
+      if (dbUser?.studentProfileId) stuOr.push({ _id: dbUser.studentProfileId });
+      if (adminEmail) stuOr.push({ email: adminEmail });
+      if (phoneRx) {
+        stuOr.push({ studentPhone: phoneRx }, { contactPhone: phoneRx }, { phone: phoneRx });
+      }
+
+      const usrOr = [];
+      if (adminEmail) usrOr.push({ email: adminEmail });
+      if (phoneRx) usrOr.push({ phone: phoneRx });
+
+      const [linkedStu, linkedUsr] = await Promise.all([
+        stuOr.length > 0
+          ? Student.findOne({ telegramChatId: { $exists: true, $ne: '' }, $or: stuOr })
+              .select('telegramChatId')
+              .lean()
+              .catch(() => null)
+          : null,
+        usrOr.length > 0
+          ? User.findOne({ telegramChatId: { $exists: true, $ne: '' }, $or: usrOr })
+              .select('telegramChatId')
+              .lean()
+              .catch(() => null)
+          : null,
+      ]);
+      const foundChatId = linkedUsr?.telegramChatId || linkedStu?.telegramChatId || null;
+      if (foundChatId) {
+        adminChatIds.add(String(foundChatId));
+        if (adminId) {
+          await User.findByIdAndUpdate(adminId, {
+            $set: { telegramChatId: String(foundChatId) },
+          }).catch(() => {});
+        }
+      }
+    }
+
+    if (adminChatIds.size === 0) {
+      const envAdmins = (process.env.TELEGRAM_ADMIN_IDS || process.env.TELEGRAM_ADMIN_CHAT_ID || '')
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
@@ -3792,7 +3847,7 @@ const sendAttendanceReportToTelegram = async ({
     if (adminChatIds.size === 0 && !sendToGroups) {
       return {
         success: false,
-        message: 'የቴሌግራም አካውንትዎ አልተገናኘም። እባክዎ መጀመሪያ ከቴሌግራም ቦቱ ጋር ስልክዎን ያገናኙ ወይም የክፍል ግሩፕ ይምረጡ።',
+        message: 'የቴሌግራም አካውንትዎ አልተገናኘም። እባክዎ ቴሌግራም ቦቱን ከፍተው «📱 ስልክ ቁጥር ያገናኙ» ይጫኑ ወይም ከላይ «የክፍል ግሩፕ» ይምረጡ።',
       };
     }
 
