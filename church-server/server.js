@@ -216,6 +216,7 @@ app.use('/api/education/teacher', teacherRoutes);
 app.use('/api/student', studentRoutes);
 app.use('/api/teacher', teacherRoutes);
 app.use('/api/resources', resourceRoutes);
+app.use('/api/quizzes', quizRoutes);
 app.use('/api/assignments', assignmentRoutes);
 app.use('/api/registrations', registrationRoutes);
 app.use('/api/registration', registrationRoutes);

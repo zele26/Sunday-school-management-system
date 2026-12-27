@@ -73,6 +73,7 @@ const allNavSections = [
       { path: '/admin/analytics', labelKey: 'navAnalytics', label: 'አናሊቲክስ', icon: BarChart3, permission: PERMISSIONS.ANALYTICS_VIEW },
       { path: '/admin/certificates', labelKey: 'navCertificates', label: 'የምስክር ወረቀቶች', icon: Award, permission: [PERMISSIONS.CERTIFICATES_VIEW, PERMISSIONS.CERTIFICATES_ISSUE] },
       { path: '/admin/resources', labelKey: 'navResources', label: 'ማጣቀሻዎች', icon: FileText, permission: PERMISSIONS.RESOURCES_MANAGE },
+      { path: '/admin/exams', labelKey: 'navExams', label: 'ፈተናዎች', icon: ClipboardList, permission: [PERMISSIONS.ACADEMIC_COURSES, PERMISSIONS.RESOURCES_MANAGE] },
     ],
   },
   {

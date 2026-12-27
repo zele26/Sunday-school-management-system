@@ -1,0 +1,1422 @@
+'use client';
+
+// src/features/admin/ExamsManagement.jsx
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  Plus,
+  Search,
+  Edit3,
+  Trash2,
+  Send,
+  Eye,
+  EyeOff,
+  CheckCircle2,
+  XCircle,
+  Clock,
+  HelpCircle,
+  Users,
+  Award,
+  X,
+  BarChart3,
+  Loader2,
+  ChevronDown,
+  ChevronUp,
+  Sparkles,
+  FileQuestion,
+} from 'lucide-react';
+import { apiFetch } from '../../api/apiClient';
+import { formatEthiopianDate } from '../../utils/ethiopianDate';
+import { formatGradeAmharic } from '../../constants/registrationOptions';
+import { Card, Badge } from '../../components/ui';
+import { toast } from '../../utils/toast';
+
+const GRADE_OPTIONS = Array.from({ length: 12 }, (_, i) => `${i + 1}ኛ ክፍል`);
+
+const QUIZ_TYPES = [
+  { value: 'Weekly Quiz', label: 'ሳምንታዊ ፈተና (Weekly Quiz)' },
+  { value: 'Mid-Term Exam', label: 'የግማሽ ዓመት ፈተና (Mid-Term)' },
+  { value: 'Final Exam', label: 'የማጠቃለያ ፈተና (Final Exam)' },
+  { value: 'Practical', label: 'የተግባር ፈተና (Practical)' },
+];
+
+const QUIZ_TYPE_LABELS = {
+  'Weekly Quiz': 'ሳምንታዊ ፈተና',
+  'Mid-Term Exam': 'የግማሽ ዓመት ፈተና',
+  'Final Exam': 'የማጠቃለያ ፈተና',
+  Practical: 'የተግባር ፈተና',
+  Oral: 'የቃል ፈተና',
+};
+
+const SHIFT_LABELS = {
+  All: 'ሁሉም ፈረቃዎች',
+  Night: 'የማታ ፈረቃ',
+  Weekend: 'የቅዳሜና እሁድ',
+};
+
+const makeBlankQuestion = () => ({
+  _localId: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+  type: 'Multiple Choice',
+  text: '',
+  options: ['', '', '', ''],
+  correctAnswer: '',
+  explanation: '',
+  points: 1,
+});
+
+const INITIAL_FORM = {
+  title: '',
+  description: '',
+  quizType: 'Weekly Quiz',
+  audience: 'Grade',
+  targetGrades: [],
+  targetShift: 'All',
+  duration: 20,
+  passingMark: 50,
+  maxAttempts: 1,
+  randomQuestions: false,
+  showAnswersAfterSubmit: true,
+  published: true,
+};
+
+const ExamsManagement = () => {
+  const [quizzes, setQuizzes] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [selectedGrade, setSelectedGrade] = useState('all');
+  const [searchTerm, setSearchTerm] = useState('');
+
+  // Create / Edit Modal
+  const [showBuilder, setShowBuilder] = useState(false);
+  const [builderTab, setBuilderTab] = useState('info'); // 'info' | 'questions'
+  const [editingId, setEditingId] = useState(null);
+  const [form, setForm] = useState(INITIAL_FORM);
+  const [questions, setQuestions] = useState([makeBlankQuestion()]);
+  const [saving, setSaving] = useState(false);
+  const [loadingEdit, setLoadingEdit] = useState(false);
+
+  // Results & Grading Modal
+  const [resultsModal, setResultsModal] = useState(null); // { quiz, summary, results, questions }
+  const [loadingResults, setLoadingResults] = useState(false);
+  const [expandedResultId, setExpandedResultId] = useState(null);
+  const [manualScores, setManualScores] = useState({});
+  const [savingGrade, setSavingGrade] = useState(false);
+
+  // Action spinners
+  const [notifyingId, setNotifyingId] = useState(null);
+  const [togglingId, setTogglingId] = useState(null);
+
+  useEffect(() => {
+    fetchQuizzes();
+  }, []);
+
+  const fetchQuizzes = async () => {
+    try {
+      setLoading(true);
+      const res = await apiFetch('/api/quizzes');
+      if (res.ok) {
+        const data = await res.json();
+        setQuizzes(Array.isArray(data) ? data : []);
+      }
+    } catch (err) {
+      console.error('Failed to fetch exams:', err);
+      toast.error('ፈተናዎችን መጫን አልተሳካም');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const openCreateModal = () => {
+    setEditingId(null);
+    setForm({
+      ...INITIAL_FORM,
+      targetGrades: selectedGrade !== 'all' ? [selectedGrade] : [],
+    });
+    setQuestions([makeBlankQuestion()]);
+    setBuilderTab('info');
+    setShowBuilder(true);
+  };
+
+  const openEditModal = async (quiz) => {
+    setEditingId(quiz._id);
+    setBuilderTab('info');
+    setShowBuilder(true);
+    setLoadingEdit(true);
+    try {
+      const res = await apiFetch(`/api/quizzes/${quiz._id}`);
+      if (res.ok) {
+        const data = await res.json();
+        const qz = data.quiz || quiz;
+        setForm({
+          title: qz.title || '',
+          description: qz.description || '',
+          quizType: qz.quizType || 'Weekly Quiz',
+          audience: qz.audience || (qz.targetGrades?.length ? 'Grade' : 'All'),
+          targetGrades: Array.isArray(qz.targetGrades) ? qz.targetGrades : [],
+          targetShift: qz.targetShift || 'All',
+          duration: Number(qz.duration) || 0,
+          passingMark: Number(qz.passingMark ?? 50),
+          maxAttempts: Number(qz.maxAttempts) || 1,
+          randomQuestions: Boolean(qz.randomQuestions),
+          showAnswersAfterSubmit: qz.showAnswersAfterSubmit !== false,
+          published: qz.published !== false,
+        });
+        const loadedQuestions = Array.isArray(data.questions) && data.questions.length > 0
+          ? data.questions.map((item) => ({
+              _id: item._id,
+              _localId: item._id,
+              type: item.type || 'Multiple Choice',
+              text: item.text || '',
+              options:
+                item.type === 'Multiple Choice'
+                  ? (item.options && item.options.length >= 2 ? item.options : ['', '', '', ''])
+                  : item.options || [],
+              correctAnswer: item.correctAnswer || '',
+              explanation: item.explanation || '',
+              points: Number(item.points) || 1,
+            }))
+          : [makeBlankQuestion()];
+        setQuestions(loadedQuestions);
+      }
+    } catch (err) {
+      toast.error('የፈተና መረጃ መጫን አልተሳካም');
+    } finally {
+      setLoadingEdit(false);
+    }
+  };
+
+  const toggleGradeChip = (grade) => {
+    setForm((prev) => {
+      const exists = prev.targetGrades.includes(grade);
+      return {
+        ...prev,
+        targetGrades: exists
+          ? prev.targetGrades.filter((g) => g !== grade)
+          : [...prev.targetGrades, grade],
+      };
+    });
+  };
+
+  const updateQuestion = (index, patch) => {
+    setQuestions((prev) =>
+      prev.map((q, i) => {
+        if (i !== index) return q;
+        const next = { ...q, ...patch };
+        if (patch.type && patch.type !== q.type) {
+          if (patch.type === 'True/False') {
+            next.options = ['True', 'False'];
+            next.correctAnswer = 'True';
+          } else if (patch.type === 'Multiple Choice') {
+            next.options = ['', '', '', ''];
+            next.correctAnswer = '';
+          } else {
+            next.options = [];
+            next.correctAnswer = '';
+          }
+        }
+        return next;
+      })
+    );
+  };
+
+  const updateOption = (qIndex, optIndex, value) => {
+    setQuestions((prev) =>
+      prev.map((q, i) => {
+        if (i !== qIndex) return q;
+        const oldVal = q.options[optIndex];
+        const nextOptions = [...q.options];
+        nextOptions[optIndex] = value;
+        const nextCorrect = q.correctAnswer === oldVal ? value : q.correctAnswer;
+        return { ...q, options: nextOptions, correctAnswer: nextCorrect };
+      })
+    );
+  };
+
+  const addOption = (qIndex) => {
+    setQuestions((prev) =>
+      prev.map((q, i) => (i === qIndex ? { ...q, options: [...q.options, ''] } : q))
+    );
+  };
+
+  const removeOption = (qIndex, optIndex) => {
+    setQuestions((prev) =>
+      prev.map((q, i) => {
+        if (i !== qIndex || q.options.length <= 2) return q;
+        const removed = q.options[optIndex];
+        const nextOptions = q.options.filter((_, idx) => idx !== optIndex);
+        return {
+          ...q,
+          options: nextOptions,
+          correctAnswer: q.correctAnswer === removed ? '' : q.correctAnswer,
+        };
+      })
+    );
+  };
+
+  const addQuestion = () => {
+    setQuestions((prev) => [...prev, makeBlankQuestion()]);
+  };
+
+  const removeQuestion = (index) => {
+    setQuestions((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== index) : prev));
+  };
+
+  const handleSaveExam = async (e) => {
+    e.preventDefault();
+    if (!form.title.trim()) {
+      toast.error('እባክዎ የፈተናውን ርዕስ ያስገቡ');
+      setBuilderTab('info');
+      return;
+    }
+    if (form.audience === 'Grade' && form.targetGrades.length === 0) {
+      toast.error('እባክዎ ቢያንስ አንድ ክፍል ይምረጡ (ወይም "ለሁሉም ክፍሎች" ይምረጡ)');
+      setBuilderTab('info');
+      return;
+    }
+
+    const validQuestions = questions
+      .map((q, idx) => ({
+        _id: q._id,
+        type: q.type,
+        text: q.text.trim(),
+        options:
+          q.type === 'Multiple Choice'
+            ? q.options.map((o) => o.trim()).filter(Boolean)
+            : q.type === 'True/False'
+            ? ['True', 'False']
+            : [],
+        correctAnswer: String(q.correctAnswer || '').trim(),
+        explanation: String(q.explanation || '').trim(),
+        points: Math.max(1, Number(q.points) || 1),
+        order: idx,
+      }))
+      .filter((q) => q.text.length > 0);
+
+    if (validQuestions.length === 0) {
+      toast.error('እባክዎ ቢያንስ አንድ ጥያቄ ያክሉ');
+      setBuilderTab('questions');
+      return;
+    }
+
+    // Validate Multiple Choice / True-False have correct answers
+    for (let i = 0; i < validQuestions.length; i++) {
+      const q = validQuestions[i];
+      if (q.type === 'Multiple Choice') {
+        if (q.options.length < 2) {
+          toast.error(`ጥያቄ #${i + 1} ቢያንስ 2 ምርጫዎች ሊኖሩት ይገባል`);
+          setBuilderTab('questions');
+          return;
+        }
+        if (!q.correctAnswer || !q.options.includes(q.correctAnswer)) {
+          toast.error(`ለጥያቄ #${i + 1} ትክክለኛውን መልስ ይምረጡ`);
+          setBuilderTab('questions');
+          return;
+        }
+      }
+      if (q.type === 'True/False' && !['True', 'False'].includes(q.correctAnswer)) {
+        toast.error(`ለጥያቄ #${i + 1} እውነት ወይም ሐሰት ይምረጡ`);
+        setBuilderTab('questions');
+        return;
+      }
+    }
+
+    setSaving(true);
+    try {
+      const payload = {
+        ...form,
+        title: form.title.trim(),
+        description: form.description.trim(),
+        questions: validQuestions,
+      };
+      const url = editingId ? `/api/quizzes/${editingId}` : '/api/quizzes';
+      const method = editingId ? 'PUT' : 'POST';
+      const res = await apiFetch(url, {
+        method,
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || 'ፈተናውን ማስቀመጥ አልተሳካም');
+      }
+      toast.success(editingId ? 'ፈተናው በተሳካ ሁኔታ ተሻሽሏል!' : 'አዲስ ፈተና በተሳካ ሁኔታ ተፈጥሯል!');
+      setShowBuilder(false);
+      fetchQuizzes();
+    } catch (err) {
+      toast.error(err.message || 'ስህተት ተከስቷል');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTogglePublish = async (quiz) => {
+    setTogglingId(quiz._id);
+    try {
+      const res = await apiFetch(`/api/quizzes/${quiz._id}/toggle-publish`, { method: 'PATCH' });
+      if (res.ok) {
+        const data = await res.json();
+        toast.success(data.published ? 'ፈተናው ለተማሪዎች ታትሟል!' : 'ፈተናው ወደ ረቂቅ (Draft) ተቀይሯል');
+        fetchQuizzes();
+      }
+    } catch {
+      toast.error('ሁኔታውን መቀየር አልተሳካም');
+    } finally {
+      setTogglingId(null);
+    }
+  };
+
+  const handleDeleteExam = async (quiz) => {
+    if (!window.confirm(`"${quiz.title}" ፈተናን እና ሁሉንም ውጤቶቹን ለመሰረዝ እርግጠኛ ነዎት?`)) return;
+    try {
+      const res = await apiFetch(`/api/quizzes/${quiz._id}`, { method: 'DELETE' });
+      if (res.ok) {
+        toast.success('ፈተናው ተሰርዟል');
+        fetchQuizzes();
+      }
+    } catch {
+      toast.error('መሰረዝ አልተሳካም');
+    }
+  };
+
+  const handleNotifyTelegram = async (quiz) => {
+    setNotifyingId(quiz._id);
+    try {
+      const res = await apiFetch(`/api/quizzes/${quiz._id}/notify-telegram`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        if (data.sentCount > 0) {
+          toast.success(data.message || 'ለቴሌግራም ግሩፖች ተልኳል!');
+          fetchQuizzes();
+        } else {
+          toast.info(data.message || 'የተገናኘ የቴሌግራም ግሩፕ አልተገኘም');
+        }
+      } else {
+        toast.error(data.message || 'ማሳወቂያ መላክ አልተሳካም');
+      }
+    } catch {
+      toast.error('የቴሌግራም ማሳወቂያ ስህተት');
+    } finally {
+      setNotifyingId(null);
+    }
+  };
+
+  const openResultsModal = async (quiz) => {
+    setLoadingResults(true);
+    setResultsModal({ quiz, summary: null, results: [], questions: [] });
+    setExpandedResultId(null);
+    try {
+      const res = await apiFetch(`/api/quizzes/${quiz._id}/results`);
+      if (res.ok) {
+        const data = await res.json();
+        setResultsModal(data);
+      } else {
+        toast.error('ውጤቶችን መጫን አልተሳካም');
+      }
+    } catch {
+      toast.error('ውጤቶችን መጫን አልተሳካም');
+    } finally {
+      setLoadingResults(false);
+    }
+  };
+
+  const handleSaveManualGrade = async (quizId, resultId) => {
+    setSavingGrade(true);
+    try {
+      const res = await apiFetch(`/api/quizzes/${quizId}/results/${resultId}/grade`, {
+        method: 'PATCH',
+        body: JSON.stringify({ scores: manualScores[resultId] || {} }),
+      });
+      if (res.ok) {
+        toast.success('ውጤቱ በተሳካ ሁኔታ ተመዝግቧል!');
+        await openResultsModal(resultsModal.quiz);
+        fetchQuizzes();
+      } else {
+        toast.error('ውጤት ማስቀመጥ አልተሳካም');
+      }
+    } catch {
+      toast.error('ስህተት ተከስቷል');
+    } finally {
+      setSavingGrade(false);
+    }
+  };
+
+  const filteredQuizzes = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return quizzes.filter((item) => {
+      if (selectedGrade !== 'all') {
+        const grades = Array.isArray(item.targetGrades) ? item.targetGrades : [];
+        const selNum = selectedGrade.match(/\d+/)?.[0];
+        const matchesGrade =
+          item.audience === 'All' ||
+          grades.some((g) => String(g).match(/\d+/)?.[0] === selNum);
+        if (!matchesGrade) return false;
+      }
+      if (q) {
+        const hay = `${item.title || ''} ${item.description || ''} ${(item.targetGrades || []).join(' ')} ${item.quizType || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [quizzes, selectedGrade, searchTerm]);
+
+  const kpi = useMemo(() => {
+    const total = quizzes.length;
+    const published = quizzes.filter((q) => q.published).length;
+    const submissions = quizzes.reduce((s, q) => s + (Number(q.submissionCount) || 0), 0);
+    const pendingGrading = quizzes.reduce((s, q) => s + (Number(q.pendingGrading) || 0), 0);
+    return { total, published, submissions, pendingGrading };
+  }, [quizzes]);
+
+  return (
+    <div className="space-y-6 font-sans">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
+        <div>
+          <h1 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
+            <span>📝</span> የፈተና አስተዳደር (Exams)
+          </h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            በክፍል ደረጃ (1ኛ–12ኛ ክፍል) ፈተናዎችን ያዘጋጁ፣ ውጤቶችን ይከታተሉ እና በቴሌግራም ያሳውቁ
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={openCreateModal}
+          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#1657b8] hover:bg-[#124796] text-white text-sm font-bold shadow-sm transition-all cursor-pointer"
+        >
+          <Plus className="w-4 h-4" /> አዲስ ፈተና ፍጠር
+        </button>
+      </div>
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <Card variant="default" padding="md" className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-[#1657b8] dark:text-blue-400 flex items-center justify-center shrink-0">
+            <FileQuestion className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">ጠቅላላ ፈተናዎች</p>
+            <p className="text-xl font-black text-slate-900 dark:text-white">{kpi.total}</p>
+          </div>
+        </Card>
+        <Card variant="default" padding="md" className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+            <CheckCircle2 className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">የታተሙ (Active)</p>
+            <p className="text-xl font-black text-slate-900 dark:text-white">{kpi.published}</p>
+          </div>
+        </Card>
+        <Card variant="default" padding="md" className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+            <Users className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">የተወሰዱ ፈተናዎች</p>
+            <p className="text-xl font-black text-slate-900 dark:text-white">{kpi.submissions}</p>
+          </div>
+        </Card>
+        <Card variant="default" padding="md" className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
+            <Award className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">እርማት የሚጠብቁ</p>
+            <p className="text-xl font-black text-slate-900 dark:text-white">{kpi.pendingGrading}</p>
+          </div>
+        </Card>
+      </div>
+
+      {/* Grade Filter Pills + Search */}
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setSelectedGrade('all')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+              selectedGrade === 'all'
+                ? 'bg-[#1657b8] text-white border-[#1657b8]'
+                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-[#1657b8]/50'
+            }`}
+          >
+            ሁሉም ክፍሎች
+          </button>
+          {GRADE_OPTIONS.map((grade) => (
+            <button
+              key={grade}
+              type="button"
+              onClick={() => setSelectedGrade(grade)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                selectedGrade === grade
+                  ? 'bg-[#1657b8] text-white border-[#1657b8]'
+                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-[#1657b8]/50'
+              }`}
+            >
+              {grade}
+            </button>
+          ))}
+        </div>
+
+        <div className="relative max-w-sm">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="ፈተና በርዕስ ወይም በክፍል ፈልግ..."
+            className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1657b8]/30"
+          />
+        </div>
+      </div>
+
+      {/* Exams List */}
+      {loading ? (
+        <div className="py-16 text-center text-slate-400">
+          <Loader2 className="w-7 h-7 animate-spin mx-auto mb-2 text-[#1657b8]" />
+          <p className="text-sm font-semibold">ፈተናዎች በመጫን ላይ ናቸው...</p>
+        </div>
+      ) : filteredQuizzes.length === 0 ? (
+        <Card variant="default" padding="lg" className="text-center py-14 space-y-3">
+          <FileQuestion className="w-11 h-11 mx-auto text-slate-300 dark:text-slate-600" />
+          <p className="text-sm font-bold text-slate-600 dark:text-slate-300">
+            እስካሁን የተዘጋጀ ፈተና የለም።
+          </p>
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1657b8] text-white text-xs font-bold hover:bg-[#124796] cursor-pointer"
+          >
+            <Plus className="w-4 h-4" /> የመጀመሪያውን ፈተና ይፍጠሩ
+          </button>
+        </Card>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {filteredQuizzes.map((quiz) => (
+            <Card
+              key={quiz._id}
+              variant="default"
+              padding="lg"
+              className="flex flex-col justify-between gap-4 hover:shadow-md transition-all"
+            >
+              <div className="space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
+                      <Badge variant={quiz.published ? 'success' : 'neutral'} size="xs">
+                        {quiz.published ? '● ታትሟል (Live)' : '○ ረቂቅ (Draft)'}
+                      </Badge>
+                      <Badge variant="gold" size="xs">
+                        {QUIZ_TYPE_LABELS[quiz.quizType] || quiz.quizType}
+                      </Badge>
+                      {quiz.notifiedTelegram && (
+                        <Badge variant="info" size="xs">✈️ Telegram ተልኳል</Badge>
+                      )}
+                    </div>
+                    <h3 className="text-base font-extrabold text-slate-900 dark:text-white leading-snug">
+                      {quiz.title}
+                    </h3>
+                  </div>
+                </div>
+
+                {quiz.description && (
+                  <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
+                    {quiz.description}
+                  </p>
+                )}
+
+                {/* Grade & Shift Badges */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {quiz.audience === 'All' ? (
+                    <Badge variant="info" size="xs">🌍 ለሁሉም ክፍሎች</Badge>
+                  ) : Array.isArray(quiz.targetGrades) && quiz.targetGrades.length > 0 ? (
+                    quiz.targetGrades.map((g) => (
+                      <Badge key={g} variant="primary" size="xs">
+                        🏫 {formatGradeAmharic(g)}
+                      </Badge>
+                    ))
+                  ) : quiz.course?.name ? (
+                    <Badge variant="primary" size="xs">📘 {quiz.course.name}</Badge>
+                  ) : null}
+                  {quiz.targetShift && quiz.targetShift !== 'All' && (
+                    <Badge variant="neutral" size="xs">🕐 {SHIFT_LABELS[quiz.targetShift]}</Badge>
+                  )}
+                </div>
+
+                {/* Compact Meta Stats */}
+                <div className="grid grid-cols-3 gap-2 pt-1">
+                  <div className="bg-slate-50 dark:bg-slate-800/60 rounded-xl px-2.5 py-2 text-center">
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold">ጥያቄዎች</p>
+                    <p className="text-xs font-extrabold text-slate-800 dark:text-white mt-0.5">
+                      {quiz.questionCount || 0} ({quiz.totalPoints || 0} ነጥብ)
+                    </p>
+                  </div>
+                  <div className="bg-slate-50 dark:bg-slate-800/60 rounded-xl px-2.5 py-2 text-center">
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold">ሰዓት / ማለፊያ</p>
+                    <p className="text-xs font-extrabold text-slate-800 dark:text-white mt-0.5">
+                      {quiz.duration > 0 ? `${quiz.duration} ደቂቃ` : 'ያለ ገደብ'} • {quiz.passingMark ?? 50}%
+                    </p>
+                  </div>
+                  <div className="bg-slate-50 dark:bg-slate-800/60 rounded-xl px-2.5 py-2 text-center">
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold">ተሳታፊዎች</p>
+                    <p className="text-xs font-extrabold text-[#1657b8] dark:text-blue-400 mt-0.5">
+                      {quiz.submissionCount || 0} {quiz.submissionCount > 0 ? `(${quiz.avgPercentage}%)` : ''}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Actions */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => openEditModal(quiz)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1657b8] hover:bg-[#124796] text-white text-xs font-bold cursor-pointer transition-colors"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" /> ጥያቄዎች / አስተካክል
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openResultsModal(quiz)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer transition-colors"
+                  >
+                    <BarChart3 className="w-3.5 h-3.5" /> ውጤቶች ({quiz.submissionCount || 0})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={notifyingId === quiz._id}
+                    onClick={() => handleNotifyTelegram(quiz)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 hover:bg-sky-100 text-xs font-bold cursor-pointer disabled:opacity-50"
+                    title="ለክፍሉ የቴሌግራም ግሩፕ አሳውቅ"
+                  >
+                    {notifyingId === quiz._id ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Send className="w-3.5 h-3.5" />
+                    )}
+                    Telegram
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={togglingId === quiz._id}
+                    onClick={() => handleTogglePublish(quiz)}
+                    className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    title={quiz.published ? 'ወደ ረቂቅ ቀይር (Hide)' : 'አትም (Publish)'}
+                  >
+                    {quiz.published ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteExam(quiz)}
+                    className="p-1.5 rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                    title="ሰርዝ"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </Card>
+          ))}
+        </div>
+      )}
+
+      {/* ==================== CREATE / EDIT EXAM BUILDER MODAL ==================== */}
+      {showBuilder && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/70 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !saving) setShowBuilder(false);
+          }}
+        >
+          <form
+            onSubmit={handleSaveExam}
+            className="w-full max-w-4xl max-h-[92vh] bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+          >
+            {/* Modal Header */}
+            <div className="px-5 py-4 bg-gradient-to-r from-[#0f3470] to-[#1657b8] text-white flex items-center justify-between gap-3 shrink-0">
+              <div>
+                <h2 className="text-base sm:text-lg font-black">
+                  {editingId ? '✏️ ፈተናና ጥያቄዎችን አስተካክል' : '📝 አዲስ ፈተና ፍጠር'}
+                </h2>
+                <p className="text-[11px] text-blue-100">
+                  በ2 ቀላል ደረጃዎች፡ የፈተና መረጃ ያስገቡ → ጥያቄዎችን ያክሉ → ያስቀምጡ
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBuilder(false)}
+                className="p-1.5 rounded-lg bg-white/15 hover:bg-rose-500 text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Step Tabs */}
+            <div className="flex items-center gap-2 px-5 pt-3 pb-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/80 shrink-0">
+              <button
+                type="button"
+                onClick={() => setBuilderTab('info')}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                  builderTab === 'info'
+                    ? 'bg-[#1657b8] text-white shadow-xs'
+                    : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                }`}
+              >
+                1. የፈተና መረጃ (Info)
+              </button>
+              <button
+                type="button"
+                onClick={() => setBuilderTab('questions')}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                  builderTab === 'questions'
+                    ? 'bg-[#1657b8] text-white shadow-xs'
+                    : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                }`}
+              >
+                2. ጥያቄዎች ({questions.filter((q) => q.text.trim()).length}/{questions.length})
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="flex-1 overflow-y-auto p-5 space-y-5">
+              {loadingEdit ? (
+                <div className="py-16 text-center text-slate-400">
+                  <Loader2 className="w-7 h-7 animate-spin mx-auto mb-2 text-[#1657b8]" />
+                  <p className="text-xs font-semibold">የፈተናው ጥያቄዎች በመጫን ላይ ናቸው...</p>
+                </div>
+              ) : builderTab === 'info' ? (
+                <div className="space-y-4">
+                  <div className="grid sm:grid-cols-2 gap-4">
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        የፈተና ርዕስ *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={form.title}
+                        onChange={(e) => setForm({ ...form, title: e.target.value })}
+                        placeholder="ለምሳሌ፡ የመጽሐፍ ቅዱስ ጥናት - ሳምንታዊ ፈተና 1"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-[#1657b8]/40"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        አጭር መግለጫ / መመሪያ
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={form.description}
+                        onChange={(e) => setForm({ ...form, description: e.target.value })}
+                        placeholder="ለተማሪዎች የሚታይ አጭር መመሪያ..."
+                        className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-[#1657b8]/40"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        የፈተና ዓይነት
+                      </label>
+                      <select
+                        value={form.quizType}
+                        onChange={(e) => setForm({ ...form, quizType: e.target.value })}
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                      >
+                        {QUIZ_TYPES.map((t) => (
+                          <option key={t.value} value={t.value}>
+                            {t.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        ፈረቃ (Shift)
+                      </label>
+                      <select
+                        value={form.targetShift}
+                        onChange={(e) => setForm({ ...form, targetShift: e.target.value })}
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                      >
+                        <option value="All">ሁሉም ፈረቃዎች (All Shifts)</option>
+                        <option value="Night">የማታ ፈረቃ (Night)</option>
+                        <option value="Weekend">የቅዳሜና እሁድ (Weekend)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Audience & Grade Selector */}
+                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                        ይህ ፈተና ለማን ይድረስ?
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setForm({ ...form, audience: 'Grade' })}
+                          className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${
+                            form.audience === 'Grade'
+                              ? 'bg-[#1657b8] text-white'
+                              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          🏫 በክፍል ደረጃ
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setForm({ ...form, audience: 'All', targetGrades: [] })}
+                          className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${
+                            form.audience === 'All'
+                              ? 'bg-[#1657b8] text-white'
+                              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          🌍 ለሁሉም ክፍሎች
+                        </button>
+                      </div>
+                    </div>
+
+                    {form.audience === 'Grade' && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {GRADE_OPTIONS.map((g) => {
+                          const active = form.targetGrades.includes(g);
+                          return (
+                            <button
+                              key={g}
+                              type="button"
+                              onClick={() => toggleGradeChip(g)}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
+                                active
+                                  ? 'bg-[#1657b8] text-white border-[#1657b8] shadow-xs'
+                                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-[#1657b8]'
+                              }`}
+                            >
+                              {active ? '✓ ' : ''}
+                              {g}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Numeric Settings */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        የሰዓት ገደብ (ደቂቃ) — 0 = ያለ ገደብ
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="240"
+                        value={form.duration}
+                        onChange={(e) => setForm({ ...form, duration: Number(e.target.value) })}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        ማለፊያ ነጥብ (%)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        value={form.passingMark}
+                        onChange={(e) => setForm({ ...form, passingMark: Number(e.target.value) })}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        የሙከራ ብዛት (Max Attempts)
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="10"
+                        value={form.maxAttempts}
+                        onChange={(e) => setForm({ ...form, maxAttempts: Number(e.target.value) })}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Toggles */}
+                  <div className="flex flex-wrap gap-4 pt-1">
+                    <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={form.published}
+                        onChange={(e) => setForm({ ...form, published: e.target.checked })}
+                        className="rounded text-[#1657b8]"
+                      />
+                      ወዲያውኑ ለተማሪዎች ይታተም (Publish Now)
+                    </label>
+                    <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={form.showAnswersAfterSubmit}
+                        onChange={(e) => setForm({ ...form, showAnswersAfterSubmit: e.target.checked })}
+                        className="rounded text-[#1657b8]"
+                      />
+                      ከጨረሱ በኋላ ትክክለኛ መልስ ይታይ
+                    </label>
+                    <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={form.randomQuestions}
+                        onChange={(e) => setForm({ ...form, randomQuestions: e.target.checked })}
+                        className="rounded text-[#1657b8]"
+                      />
+                      ጥያቄዎችን በዘፈቀደ ደባልቅ (Shuffle)
+                    </label>
+                  </div>
+                </div>
+              ) : (
+                /* QUESTIONS BUILDER TAB */
+                <div className="space-y-4">
+                  {questions.map((q, qIdx) => (
+                    <div
+                      key={q._localId || qIdx}
+                      className="p-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-black text-[#1657b8] dark:text-blue-400">
+                          <span className="w-6 h-6 rounded-full bg-[#1657b8] text-white flex items-center justify-center text-[11px]">
+                            {qIdx + 1}
+                          </span>
+                          ጥያቄ #{qIdx + 1}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            value={q.type}
+                            onChange={(e) => updateQuestion(qIdx, { type: e.target.value })}
+                            className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-bold"
+                          >
+                            <option value="Multiple Choice">ምርጫ (Multiple Choice)</option>
+                            <option value="True/False">እውነት/ሐሰት (True/False)</option>
+                            <option value="Short Answer">አጭር መልስ (Short Answer)</option>
+                          </select>
+                          <div className="flex items-center gap-1 text-xs">
+                            <span className="text-slate-500 font-semibold">ነጥብ:</span>
+                            <input
+                              type="number"
+                              min="1"
+                              max="50"
+                              value={q.points}
+                              onChange={(e) => updateQuestion(qIdx, { points: Number(e.target.value) || 1 })}
+                              className="w-14 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-bold text-center"
+                            />
+                          </div>
+                          {questions.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => removeQuestion(qIdx)}
+                              className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                              title="ጥያቄ ሰርዝ"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <textarea
+                        rows={2}
+                        value={q.text}
+                        onChange={(e) => updateQuestion(qIdx, { text: e.target.value })}
+                        placeholder="ጥያቄውን እዚህ ይጻፉ..."
+                        className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#1657b8]/40"
+                      />
+
+                      {/* Multiple Choice Options */}
+                      {q.type === 'Multiple Choice' && (
+                        <div className="space-y-2">
+                          <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                            ምርጫዎች (ትክክለኛውን መልስ ለመምረጥ ክቡን ይጫኑ ✓)
+                          </p>
+                          <div className="grid sm:grid-cols-2 gap-2">
+                            {q.options.map((opt, optIdx) => {
+                              const letter = String.fromCharCode(65 + optIdx);
+                              const isCorrect = Boolean(opt.trim()) && q.correctAnswer === opt;
+                              return (
+                                <div
+                                  key={optIdx}
+                                  className={`flex items-center gap-2 p-2 rounded-xl border transition-colors ${
+                                    isCorrect
+                                      ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40'
+                                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => opt.trim() && updateQuestion(qIdx, { correctAnswer: opt })}
+                                    className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-black shrink-0 cursor-pointer transition-colors ${
+                                      isCorrect
+                                        ? 'bg-emerald-600 text-white'
+                                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-emerald-100'
+                                    }`}
+                                    title="ትክክለኛ መልስ አድርግ"
+                                  >
+                                    {isCorrect ? '✓' : letter}
+                                  </button>
+                                  <input
+                                    type="text"
+                                    value={opt}
+                                    onChange={(e) => updateOption(qIdx, optIdx, e.target.value)}
+                                    placeholder={`ምርጫ ${letter}`}
+                                    className="flex-1 min-w-0 bg-transparent text-xs font-medium focus:outline-none"
+                                  />
+                                  {q.options.length > 2 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => removeOption(qIdx, optIdx)}
+                                      className="text-slate-400 hover:text-rose-500 p-1 cursor-pointer"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                          {q.options.length < 6 && (
+                            <button
+                              type="button"
+                              onClick={() => addOption(qIdx)}
+                              className="text-[11px] font-bold text-[#1657b8] dark:text-blue-400 hover:underline cursor-pointer"
+                            >
+                              + ተጨማሪ ምርጫ ጨምር
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {/* True / False Selector */}
+                      {q.type === 'True/False' && (
+                        <div className="flex items-center gap-3">
+                          {[
+                            { val: 'True', label: '✅ እውነት (True)' },
+                            { val: 'False', label: '❌ ሐሰት (False)' },
+                          ].map((item) => (
+                            <button
+                              key={item.val}
+                              type="button"
+                              onClick={() => updateQuestion(qIdx, { correctAnswer: item.val })}
+                              className={`flex-1 py-2.5 px-4 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                                q.correctAnswer === item.val
+                                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                              }`}
+                            >
+                              {item.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Short Answer Expected */}
+                      {q.type === 'Short Answer' && (
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                            የሚጠበቅ አጭር መልስ (አማራጭ — ባዶ ከተተወ በመምህር ይታረማል)
+                          </label>
+                          <input
+                            type="text"
+                            value={q.correctAnswer}
+                            onChange={(e) => updateQuestion(qIdx, { correctAnswer: e.target.value })}
+                            placeholder="ትክክለኛ አጭር መልስ (optional)..."
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs"
+                          />
+                        </div>
+                      )}
+
+                      {/* Optional Explanation */}
+                      <input
+                        type="text"
+                        value={q.explanation}
+                        onChange={(e) => updateQuestion(qIdx, { explanation: e.target.value })}
+                        placeholder="💡 አጭር ማብራሪያ ለተማሪው (አማራጭ - ከጨረሱ በኋላ ይታያል)"
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-slate-600 dark:text-slate-300"
+                      />
+                    </div>
+                  ))}
+
+                  <button
+                    type="button"
+                    onClick={addQuestion}
+                    className="w-full py-3 rounded-xl border-2 border-dashed border-[#1657b8]/40 text-[#1657b8] dark:text-blue-400 hover:bg-blue-50/50 dark:hover:bg-blue-950/30 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <Plus className="w-4 h-4" /> አዲስ ጥያቄ ጨምር
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <div className="text-xs text-slate-500 dark:text-slate-400 font-semibold">
+                ጠቅላላ፡ {questions.filter((q) => q.text.trim()).length} ጥያቄ •{' '}
+                {questions
+                  .filter((q) => q.text.trim())
+                  .reduce((s, q) => s + (Number(q.points) || 1), 0)}{' '}
+                ነጥብ
+              </div>
+              <div className="flex items-center gap-2">
+                {builderTab === 'info' ? (
+                  <button
+                    type="button"
+                    onClick={() => setBuilderTab('questions')}
+                    className="px-4 py-2 rounded-xl bg-slate-800 dark:bg-slate-700 hover:bg-slate-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    ቀጣይ፡ ጥያቄዎችን አክል →
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setBuilderTab('info')}
+                    className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold cursor-pointer"
+                  >
+                    ← መረጃ
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#1657b8] hover:bg-[#124796] text-white text-xs font-bold shadow-sm cursor-pointer disabled:opacity-50"
+                >
+                  {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                  {editingId ? 'ለውጦችን አስቀምጥ' : 'ፈተናውን ፍጠር'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ==================== RESULTS & GRADING MODAL ==================== */}
+      {resultsModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/70 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setResultsModal(null);
+          }}
+        >
+          <div className="w-full max-w-4xl max-h-[90vh] bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-5 py-4 bg-gradient-to-r from-[#0f3470] to-[#1657b8] text-white flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h3 className="font-black text-base truncate">
+                  📊 የፈተና ውጤቶች — {resultsModal.quiz?.title}
+                </h3>
+                <p className="text-[11px] text-blue-100">
+                  የተማሪዎችን ውጤት ይመልከቱ እና የአጭር መልስ ጥያቄዎችን ያርሙ
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResultsModal(null)}
+                className="p-1.5 rounded-lg bg-white/15 hover:bg-rose-500 text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {loadingResults ? (
+                <div className="py-12 text-center text-slate-400">
+                  <Loader2 className="w-7 h-7 animate-spin mx-auto mb-2 text-[#1657b8]" />
+                  <p className="text-xs font-semibold">ውጤቶች በመጫን ላይ ናቸው...</p>
+                </div>
+              ) : (
+                <>
+                  {resultsModal.summary && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 text-center">
+                        <p className="text-[11px] text-slate-500 font-semibold">የተፈተኑ</p>
+                        <p className="text-lg font-black">{resultsModal.summary.totalSubmissions}</p>
+                      </div>
+                      <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-center">
+                        <p className="text-[11px] text-blue-700 dark:text-blue-300 font-semibold">አማካይ ውጤት</p>
+                        <p className="text-lg font-black text-[#1657b8] dark:text-blue-400">
+                          {resultsModal.summary.avgPercentage}%
+                        </p>
+                      </div>
+                      <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-center">
+                        <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold">ያለፉ (Pass Rate)</p>
+                        <p className="text-lg font-black text-emerald-600 dark:text-emerald-400">
+                          {resultsModal.summary.passRate}%
+                        </p>
+                      </div>
+                      <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-center">
+                        <p className="text-[11px] text-amber-700 dark:text-amber-300 font-semibold">እርማት የሚጠብቁ</p>
+                        <p className="text-lg font-black text-amber-600 dark:text-amber-400">
+                          {resultsModal.summary.pendingGrading}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {(!resultsModal.results || resultsModal.results.length === 0) ? (
+                    <div className="py-12 text-center text-slate-400 text-sm">
+                      እስካሁን ይህን ፈተና የወሰደ ተማሪ የለም።
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {resultsModal.results.map((r) => {
+                        const isOpen = expandedResultId === r._id;
+                        const stuName = r.student
+                          ? `${r.student.firstName || ''} ${r.student.lastName || ''}`.trim()
+                          : 'ተማሪ';
+                        return (
+                          <div
+                            key={r._id}
+                            className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setExpandedResultId(isOpen ? null : r._id)}
+                              className="w-full px-4 py-3 bg-slate-50/70 dark:bg-slate-800/50 hover:bg-slate-100/70 dark:hover:bg-slate-800 flex flex-wrap items-center justify-between gap-3 text-left cursor-pointer"
+                            >
+                              <div>
+                                <p className="font-bold text-sm text-slate-900 dark:text-white">
+                                  {stuName}{' '}
+                                  <span className="text-[11px] font-mono text-slate-400">
+                                    {r.student?.studentId || ''}
+                                  </span>
+                                </p>
+                                <p className="text-[11px] text-slate-500">
+                                  {r.student?.grade ? formatGradeAmharic(r.student.grade) : ''} •{' '}
+                                  {formatEthiopianDate(r.submittedAt)}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                {r.needsManualGrading && (
+                                  <Badge variant="gold" size="xs">እርማት ይፈልጋል</Badge>
+                                )}
+                                <Badge variant={r.passed ? 'success' : 'danger'} size="sm">
+                                  {r.totalScore}/{r.maxPossibleScore} ({r.percentage}%)
+                                </Badge>
+                                {isOpen ? (
+                                  <ChevronUp className="w-4 h-4 text-slate-400" />
+                                ) : (
+                                  <ChevronDown className="w-4 h-4 text-slate-400" />
+                                )}
+                              </div>
+                            </button>
+
+                            {isOpen && (
+                              <div className="p-4 space-y-3 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800">
+                                {(resultsModal.questions || []).map((q, idx) => {
+                                  const ans = (r.answers || []).find(
+                                    (a) => String(a.question) === String(q._id)
+                                  );
+                                  const isManualType = q.type === 'Short Answer' || q.type === 'Essay';
+                                  const currentAward =
+                                    manualScores[r._id]?.[q._id] !== undefined
+                                      ? manualScores[r._id][q._id]
+                                      : ans?.pointsEarned ?? 0;
+
+                                  return (
+                                    <div
+                                      key={q._id}
+                                      className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700 text-xs space-y-1.5"
+                                    >
+                                      <div className="flex items-start justify-between gap-2">
+                                        <p className="font-bold text-slate-800 dark:text-white">
+                                          {idx + 1}. {q.text}
+                                        </p>
+                                        <span className="shrink-0 font-bold text-slate-500">
+                                          {ans?.pointsEarned ?? 0} / {q.points || 1} ነጥብ
+                                        </span>
+                                      </div>
+                                      <p className="text-slate-600 dark:text-slate-300">
+                                        የተማሪው መልስ:{' '}
+                                        <span
+                                          className={`font-bold ${
+                                            ans?.isCorrect
+                                              ? 'text-emerald-600 dark:text-emerald-400'
+                                              : 'text-rose-600 dark:text-rose-400'
+                                          }`}
+                                        >
+                                          {ans?.selectedAnswer || '(አልተመለሰም)'}
+                                        </span>
+                                      </p>
+                                      {q.correctAnswer && (
+                                        <p className="text-slate-500">
+                                          ትክክለኛ መልስ:{' '}
+                                          <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                                            {q.correctAnswer}
+                                          </span>
+                                        </p>
+                                      )}
+                                      {isManualType && (
+                                        <div className="flex items-center gap-2 pt-1">
+                                          <span className="text-[11px] font-bold text-amber-600">
+                                            ነጥብ ስጥ (0–{q.points || 1}):
+                                          </span>
+                                          <input
+                                            type="number"
+                                            min="0"
+                                            max={q.points || 1}
+                                            step="0.5"
+                                            value={currentAward}
+                                            onChange={(e) =>
+                                              setManualScores((prev) => ({
+                                                ...prev,
+                                                [r._id]: {
+                                                  ...(prev[r._id] || {}),
+                                                  [q._id]: Number(e.target.value),
+                                                },
+                                              }))
+                                            }
+                                            className="w-20 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-bold"
+                                          />
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+
+                                {(resultsModal.questions || []).some(
+                                  (q) => q.type === 'Short Answer' || q.type === 'Essay'
+                                ) && (
+                                  <div className="flex justify-end pt-1">
+                                    <button
+                                      type="button"
+                                      disabled={savingGrade}
+                                      onClick={() => handleSaveManualGrade(resultsModal.quiz._id, r._id)}
+                                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                                    >
+                                      {savingGrade ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      ) : (
+                                        <CheckCircle2 className="w-3.5 h-3.5" />
+                                      )}
+                                      እርማቱን አስቀምጥ
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default ExamsManagement;
