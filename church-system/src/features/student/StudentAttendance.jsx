@@ -24,6 +24,7 @@ const StudentAttendance = () => {
   const [activeTab, setActiveTab] = useState('attendance'); // 'attendance' | 'grades'
   const [attendanceRecords, setAttendanceRecords] = useState([]);
   const [examResults, setExamResults] = useState([]);
+  const [periodicReports, setPeriodicReports] = useState([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState('all');
   const [searchTerm, setSearchTerm] = useState('');
@@ -33,9 +34,10 @@ const StudentAttendance = () => {
     const fetchData = async () => {
       setLoading(true);
       try {
-        const [attRes, resultsRes] = await Promise.allSettled([
+        const [attRes, resultsRes, periodicRes] = await Promise.allSettled([
           apiFetch('/api/student/my-attendance'),
           apiFetch('/api/student/exam-results'),
+          apiFetch('/api/student/periodic-reports'),
         ]);
 
         if (!isMounted) return;
@@ -51,6 +53,19 @@ const StudentAttendance = () => {
           const resData = await resultsRes.value.json();
           if (Array.isArray(resData)) {
             setExamResults(resData);
+          }
+        }
+
+        if (periodicRes.status === 'fulfilled' && periodicRes.value.ok) {
+          const pData = await periodicRes.value.json();
+          if (Array.isArray(pData?.reports)) {
+            setPeriodicReports(pData.reports);
+            pData.reports
+              .filter((r) => !r.readAt && r._id)
+              .slice(0, 3)
+              .forEach((r) => {
+                apiFetch(`/api/student/periodic-reports/${r._id}/read`, { method: 'PATCH' }).catch(() => {});
+              });
           }
         }
       } catch (err) {
@@ -305,6 +320,69 @@ const StudentAttendance = () => {
               </p>
             </div>
           </div>
+
+          {/* Published Monthly / Quarterly Attendance Reports */}
+          {periodicReports.length > 0 && (
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-blue-200/80 dark:border-blue-900/50 shadow-xs p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-bold text-sm sm:text-base text-slate-900 dark:text-white flex items-center gap-2">
+                  <FileText className="w-4 h-4 text-[#1e3a8a] dark:text-blue-400" />
+                  <span>{isAmharic ? 'የተላኩ ወርሃዊ እና ሩብ ዓመት ሪፖርቶች' : 'Published Monthly & Quarterly Reports'}</span>
+                </h3>
+                <span className="text-[11px] font-bold text-slate-500">
+                  {periodicReports.length} {isAmharic ? 'ሪፖርቶች' : 'reports'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {periodicReports.map((rep) => {
+                  const st = rep.stats || {};
+                  const rRate = st.rate ?? 0;
+                  const badgeCls =
+                    rRate >= 85
+                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                      : rRate >= 75
+                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                      : 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300';
+                  return (
+                    <div
+                      key={rep._id}
+                      className="p-3.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="text-[10px] font-bold uppercase text-[#1e3a8a] dark:text-blue-400">
+                            {rep.periodType === 'quarterly'
+                              ? (isAmharic ? '📆 የሩብ ዓመት ሪፖርት' : '📆 Quarterly')
+                              : (isAmharic ? '📊 ወርሃዊ ሪፖርት' : '📊 Monthly')}
+                          </span>
+                          <p className="font-bold text-sm text-slate-900 dark:text-white truncate">{rep.periodLabel}</p>
+                        </div>
+                        <span className={`px-2.5 py-1 rounded-lg text-xs font-black shrink-0 ${badgeCls}`}>
+                          {rRate}%
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        📅 {formatEthiopianDate(`${rep.startDate}T12:00:00Z`)} — {formatEthiopianDate(`${rep.endDate}T12:00:00Z`)}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-3 text-xs pt-1 border-t border-slate-200/60 dark:border-slate-700/60">
+                        <span>{isAmharic ? 'ክፍለ-ጊዜ' : 'Sessions'}: <strong>{st.totalSessions ?? 0}</strong></span>
+                        <span className="text-emerald-600 dark:text-emerald-400">{isAmharic ? 'የተገኙ' : 'Attended'}: <strong>{st.attended ?? 0}</strong></span>
+                        {(st.excused ?? 0) > 0 && (
+                          <span className="text-blue-600 dark:text-blue-400">{isAmharic ? 'ፈቃድ' : 'Excused'}: <strong>{st.excused}</strong></span>
+                        )}
+                        <span className="text-rose-600 dark:text-rose-400">{isAmharic ? 'ቀሪ' : 'Absent'}: <strong>{st.absent ?? 0}</strong></span>
+                      </div>
+                      {rep.customNote && (
+                        <p className="text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900/60 px-2.5 py-1.5 rounded-lg border border-slate-200/60 dark:border-slate-700/60">
+                          💬 {rep.customNote}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Attendance History Table */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">

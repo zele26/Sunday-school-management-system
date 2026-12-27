@@ -38,6 +38,7 @@ const StudentOverview = () => {
   const [examResults, setExamResults] = useState([]);
   const [announcements, setAnnouncements] = useState([]);
   const [certificates, setCertificates] = useState([]);
+  const [periodicReports, setPeriodicReports] = useState([]);
   const [activeCertModal, setActiveCertModal] = useState(null);
   const [showQrModal, setShowQrModal] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -55,6 +56,7 @@ const StudentOverview = () => {
           resultsRes,
           certRes,
           annRes,
+          periodicRes,
         ] = await Promise.allSettled([
           apiFetch('/api/student/profile'),
           apiFetch('/api/student/courses'),
@@ -63,6 +65,7 @@ const StudentOverview = () => {
           apiFetch('/api/student/exam-results'),
           apiFetch('/api/education/distance/certificates/my-certificates'),
           apiFetch('/api/announcements?limit=4'),
+          apiFetch('/api/student/periodic-reports'),
         ]);
 
         if (!isMounted) return;
@@ -112,6 +115,12 @@ const StudentOverview = () => {
         if (annRes.status === 'fulfilled' && annRes.value.ok) {
           const annData = await annRes.value.json();
           if (Array.isArray(annData)) setAnnouncements(annData);
+        }
+
+        // 7. Published Monthly / Quarterly Attendance Reports
+        if (periodicRes.status === 'fulfilled' && periodicRes.value.ok) {
+          const pData = await periodicRes.value.json();
+          if (Array.isArray(pData?.reports)) setPeriodicReports(pData.reports);
         }
       } catch (err) {
         console.warn('Student Overview data loading error:', err);
@@ -372,6 +381,87 @@ const StudentOverview = () => {
           </div>
         </MotionCard>
       </section>
+
+      {/* 🌟 2.5 LATEST MONTHLY / QUARTERLY ATTENDANCE REPORT CARD */}
+      {periodicReports.length > 0 && (() => {
+        const latest = periodicReports[0];
+        const st = latest.stats || {};
+        const rRate = st.rate ?? 0;
+        const isQuarterly = latest.periodType === 'quarterly';
+        const rateCls =
+          rRate >= 85
+            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+            : rRate >= 75
+            ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+            : 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300';
+        return (
+          <FadeIn delay={0.08}>
+            <div className="bg-white dark:bg-slate-900 border border-blue-200/80 dark:border-blue-900/50 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <span className="px-2.5 py-1 rounded-lg text-[11px] font-extrabold bg-blue-50 dark:bg-blue-950/60 text-[#1e3a8a] dark:text-blue-300 border border-blue-200/60 dark:border-blue-800">
+                    {isQuarterly
+                      ? (isAmharic ? '📆 የሩብ ዓመት ሪፖርት' : '📆 Quarterly Report')
+                      : (isAmharic ? '📊 ወርሃዊ ሪፖርት' : '📊 Monthly Report')}
+                  </span>
+                  <h4 className="font-bold text-sm text-slate-900 dark:text-white">
+                    {latest.periodLabel}
+                  </h4>
+                  {!latest.readAt && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-400 text-slate-950">
+                      {isAmharic ? 'አዲስ' : 'New'}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className={`px-2.5 py-1 rounded-lg text-xs font-black ${rateCls}`}>
+                    {rRate}%
+                  </span>
+                  <Link
+                    to="/dashboard/attendance"
+                    className="text-xs font-bold text-[#1e3a8a] dark:text-blue-400 hover:underline flex items-center gap-1"
+                  >
+                    <span>{isAmharic ? 'ሁሉንም ይመልከቱ' : 'View All'}</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </Link>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                <div className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70">
+                  <span className="text-[10px] text-slate-500 block">{isAmharic ? 'ክፍለ-ጊዜ' : 'Sessions'}</span>
+                  <strong className="text-sm font-black text-slate-900 dark:text-white">{st.totalSessions ?? 0}</strong>
+                </div>
+                <div className="px-3 py-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30">
+                  <span className="text-[10px] text-emerald-700 dark:text-emerald-400 block">{isAmharic ? 'የተገኙበት' : 'Attended'}</span>
+                  <strong className="text-sm font-black text-emerald-700 dark:text-emerald-300">
+                    {st.attended ?? 0}{st.late > 0 ? ` (${st.late} ${isAmharic ? 'ዘግይቶ' : 'late'})` : ''}
+                  </strong>
+                </div>
+                <div className="px-3 py-2 rounded-xl bg-blue-50/70 dark:bg-blue-950/30">
+                  <span className="text-[10px] text-blue-700 dark:text-blue-400 block">{isAmharic ? 'በፈቃድ' : 'Excused'}</span>
+                  <strong className="text-sm font-black text-blue-700 dark:text-blue-300">{st.excused ?? 0}</strong>
+                </div>
+                <div className="px-3 py-2 rounded-xl bg-rose-50/70 dark:bg-rose-950/30">
+                  <span className="text-[10px] text-rose-700 dark:text-rose-400 block">{isAmharic ? 'የቀሩበት' : 'Absent'}</span>
+                  <strong className="text-sm font-black text-rose-700 dark:text-rose-300">{st.absent ?? 0}</strong>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                <span>
+                  📅 {formatEthiopianDate(`${latest.startDate}T12:00:00Z`)} — {formatEthiopianDate(`${latest.endDate}T12:00:00Z`)}
+                </span>
+                {latest.customNote && (
+                  <span className="text-slate-700 dark:text-slate-300 font-medium">
+                    💬 {latest.customNote}
+                  </span>
+                )}
+              </div>
+            </div>
+          </FadeIn>
+        );
+      })()}
 
       {/* 🌟 3. EARNED CERTIFICATE BANNER (Rendered Only When Certificate Exists) */}
       {certificates.length > 0 && (

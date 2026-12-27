@@ -14,7 +14,9 @@ const Teacher = require('../../models/Teacher');
 const Attendance = require('../../models/education/Attendance');
 const User = require('../../models/User');
 const ClassSession = require('../../models/education/ClassSession');
+const PeriodicAttendanceReport = require('../../models/PeriodicAttendanceReport');
 const { getEthiopianTimeInfo } = require('../../services/sessionAutoCloseService');
+const { formatEthiopianDate } = require('../../utils/ethiopianDate');
 
 const escapeRegex = (s) => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -1475,6 +1477,431 @@ router.post('/send-telegram', async (req, res) => {
     res.json(result);
   } catch (err) {
     console.error('Send report to Telegram error:', err);
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// ---------- 7. Periodic (Monthly / Quarterly) Attendance Reports -> Student Dashboard + Telegram DM ----------
+const formatGradeLabelAm = (g) => {
+  if (!g) return '—';
+  const m = String(g).match(/\d+/);
+  if (m) return `${m[0]}ኛ ክፍል`;
+  return String(g);
+};
+
+const formatShiftLabelAm = (shift, studentType) => {
+  if (String(studentType || '').toLowerCase() === 'distance' || shift === 'distance') return 'የርቀት';
+  if (/night|ማታ/i.test(String(shift || ''))) return 'ማታ';
+  return 'ቀን';
+};
+
+const buildStudentPeriodicTelegramText = ({
+  studentName,
+  studentCustomId,
+  grade,
+  shift,
+  studentType,
+  periodType,
+  periodLabel,
+  startDate,
+  endDate,
+  stats,
+  customNote,
+}) => {
+  const title = periodType === 'quarterly' ? '📆 የሩብ ዓመት የመገኘት ሪፖርት' : '📊 ወርሃዊ የመገኘት ሪፖርት';
+  const ethStart = formatEthiopianDate(`${startDate}T12:00:00Z`);
+  const ethEnd = formatEthiopianDate(`${endDate}T12:00:00Z`);
+  const rate = stats.rate ?? 0;
+  const statusLine =
+    rate >= 90
+      ? '🌟 ድንቅ ትጋት! በዚህ መልካም ሁኔታ ይቀጥሉ።'
+      : rate >= 75
+      ? '✅ ጥሩ ተገኝነት! ከ75% በላይ ነው።'
+      : '⚠️ ከ75% በታች — እባክዎ የመገኘት ክትትልዎን ያጠናክሩ።';
+
+  const lines = [
+    title,
+    '🏛 ተክለ ሳዊሮስ ሰንበት ትምህርት ቤት',
+    '━━━━━━━━━━━━━━━━━━━━',
+    `👤 ተማሪ፦ ${studentName}${studentCustomId && studentCustomId !== '—' ? ` (${studentCustomId})` : ''}`,
+    `🏫 ክፍል፦ ${formatGradeLabelAm(grade)} (${formatShiftLabelAm(shift, studentType)})`,
+    `🗓 ጊዜ፦ ${periodLabel}`,
+    `📅 ${ethStart} — ${ethEnd}`,
+    '',
+    '📈 የመገኘት ማጠቃለያ፦',
+    `• አጠቃላይ ክፍለ-ጊዜ፦ ${stats.totalSessions}`,
+    `• የተገኙበት፦ ${stats.attended}${stats.late > 0 ? ` (ዘግይቶ: ${stats.late})` : ''}`,
+    ...(stats.excused > 0 ? [`• በፈቃድ፦ ${stats.excused}`] : []),
+    `• የቀሩበት፦ ${stats.absent}`,
+    `• የመገኘት ምጣኔ፦ ${rate}%`,
+    '',
+    statusLine,
+  ];
+
+  if (customNote && String(customNote).trim()) {
+    lines.push('', `💬 መልእክት፦ ${String(customNote).trim()}`);
+  }
+
+  lines.push('━━━━━━━━━━━━━━━━━━━━', '📌 ዝርዝር ሪፖርትዎን በተማሪ ዳሽቦርድዎ ላይ ማየት ይችላሉ።');
+  return lines.join('\n');
+};
+
+router.post('/send-periodic', async (req, res) => {
+  try {
+    const {
+      periodType = 'monthly',
+      periodLabel = '',
+      startDate,
+      endDate,
+      grade = 'all',
+      shift = 'all',
+      studentType = 'all',
+      customNote = '',
+      sendToDashboard = true,
+      sendToTelegram = true,
+      onlyWithRecords = true,
+      dryRun = false,
+    } = req.body || {};
+
+    if (!['monthly', 'quarterly'].includes(periodType)) {
+      return res.status(400).json({ success: false, message: 'periodType must be monthly or quarterly' });
+    }
+    if (!startDate || !endDate) {
+      return res.status(400).json({ success: false, message: 'እባክዎ የመጀመሪያና የመጨረሻ ቀን ይምረጡ።' });
+    }
+    if (!dryRun && !sendToDashboard && !sendToTelegram) {
+      return res.status(400).json({ success: false, message: 'ቢያንስ ዳሽቦርድ ወይም ቴሌግራም ይምረጡ።' });
+    }
+
+    const cleanLabel =
+      String(periodLabel || '').trim() ||
+      (periodType === 'quarterly' ? 'የሩብ ዓመት ሪፖርት' : 'ወርሃዊ ሪፖርት');
+
+    // 1. Find target active students (using current grade/shift/studentType)
+    const studentQuery = {
+      status: { $nin: ['rejected', 'inactive', 'disabled', 'suspended'] },
+    };
+    if (grade && grade !== 'all') {
+      const gRe = buildGradeRegex(grade);
+      if (gRe) studentQuery.$or = [{ grade: gRe }, { batch: gRe }];
+    }
+    const shiftFilter = buildShiftFilter(shift);
+    if (shiftFilter) {
+      studentQuery.shift = shiftFilter;
+    }
+    if (studentType && studentType !== 'all') {
+      studentQuery.studentType =
+        String(studentType).toLowerCase() === 'regular'
+          ? { $in: ['regular', 'Regular', '', null] }
+          : { $regex: new RegExp(`^${escapeRegex(studentType)}$`, 'i') };
+    }
+
+    const students = await Student.find(studentQuery)
+      .select('firstName middleName lastName studentId grade batch studentType shift telegramChatId userId')
+      .populate('userId', 'telegramChatId')
+      .sort({ grade: 1, firstName: 1 })
+      .lean();
+
+    if (students.length === 0) {
+      return res.json({
+        success: true,
+        dryRun: Boolean(dryRun),
+        totalTargetStudents: 0,
+        linkedTelegramCount: 0,
+        averageRate: 0,
+        atRiskCount: 0,
+        dashboardSaved: 0,
+        telegramSent: 0,
+        telegramNotLinked: 0,
+        telegramFailed: 0,
+        message: 'በተመረጠው ማጣሪያ የተገኘ ተማሪ የለም።',
+      });
+    }
+
+    const studentIds = students.map((s) => s._id);
+    const dateRange = buildDateRangeFilter(startDate, endDate);
+
+    // 2. Load ALL attendance records for these students in the date range (includes prior-shift history!)
+    const rawRecords = await Attendance.find({
+      student: { $in: studentIds },
+      ...dateRange,
+    })
+      .sort({ date: -1, checkInTime: -1 })
+      .lean();
+
+    const hydratedRecords = await filterAndHydrateValidRecords(rawRecords, { requireActiveStudent: false });
+    const dedupedRecords = deduplicateAttendanceRecords(hydratedRecords);
+
+    // 3. Aggregate per student using unified Excused-excluded formula
+    const byStudent = new Map();
+    for (const r of dedupedRecords) {
+      const sId = (r.student?._id || r.student || '').toString();
+      if (!sId) continue;
+      if (!byStudent.has(sId)) byStudent.set(sId, []);
+      byStudent.get(sId).push(r);
+    }
+
+    const nightRx = /night|ማታ/i;
+    const prepared = [];
+    let grandAttended = 0;
+    let grandCountable = 0;
+    let atRiskCount = 0;
+    let linkedTelegramCount = 0;
+
+    for (const stu of students) {
+      const sId = stu._id.toString();
+      const sRecs = byStudent.get(sId) || [];
+      if (onlyWithRecords && sRecs.length === 0) continue;
+
+      let present = 0;
+      let late = 0;
+      let excused = 0;
+      let absent = 0;
+      let otherShiftCount = 0;
+      const stuIsNight = nightRx.test(String(stu.shift || ''));
+
+      for (const r of sRecs) {
+        const recShift = String(r.sessionId?.shift || r.shift || stu.shift || '');
+        if (nightRx.test(recShift) !== stuIsNight) otherShiftCount++;
+        const st = r.status || 'Present';
+        if (st === 'Present') present++;
+        else if (st === 'Late') late++;
+        else if (st === 'Excused') excused++;
+        else if (st === 'Absent') absent++;
+      }
+
+      const attended = present + late;
+      const totalSessions = sRecs.length;
+      const countable = present + late + absent;
+      const rate = countable > 0 ? Math.min(100, Math.round((attended / countable) * 100)) : (totalSessions > 0 ? 100 : 0);
+
+      grandAttended += attended;
+      grandCountable += countable;
+      if (countable > 0 && rate < 75) atRiskCount++;
+
+      const chatId = String(stu.telegramChatId || stu.userId?.telegramChatId || '').trim();
+      if (chatId) linkedTelegramCount++;
+
+      prepared.push({
+        student: stu._id,
+        studentCustomId: stu.studentId || '—',
+        studentName: getStudentFullName(stu),
+        grade: stu.grade || stu.batch || '—',
+        shift: stu.shift || 'weekend',
+        studentType: stu.studentType || 'regular',
+        chatId,
+        stats: {
+          totalSessions,
+          present,
+          late,
+          excused,
+          absent,
+          attended,
+          rate,
+          hasShiftTransferHistory: otherShiftCount > 0,
+        },
+      });
+    }
+
+    const averageRate = grandCountable > 0 ? Math.round((grandAttended / grandCountable) * 100) : 0;
+
+    // Preview mode (zero writes, zero Telegram messages)
+    if (dryRun) {
+      return res.json({
+        success: true,
+        dryRun: true,
+        periodType,
+        periodLabel: cleanLabel,
+        startDate,
+        endDate,
+        totalTargetStudents: prepared.length,
+        linkedTelegramCount,
+        averageRate,
+        atRiskCount,
+        sampleStudents: prepared.slice(0, 5).map((p) => ({
+          studentName: p.studentName,
+          studentCustomId: p.studentCustomId,
+          grade: p.grade,
+          shift: p.shift,
+          rate: p.stats.rate,
+          totalSessions: p.stats.totalSessions,
+          hasTelegram: Boolean(p.chatId),
+        })),
+      });
+    }
+
+    if (prepared.length === 0) {
+      return res.json({
+        success: true,
+        dryRun: false,
+        totalTargetStudents: 0,
+        dashboardSaved: 0,
+        telegramSent: 0,
+        telegramNotLinked: 0,
+        telegramFailed: 0,
+        message: 'በተመረጠው የቀን ክልል ውስጥ የመገኘት መዝገብ ያለው ተማሪ አልተገኘም።',
+      });
+    }
+
+    const batchId = `${periodType}_${startDate}_${endDate}_${Date.now()}`;
+    const sentById = req.user?._id || req.user?.id || null;
+    const sentByName = req.user?.fullName || req.user?.email || 'Admin';
+
+    // 4. Send Telegram DMs (rate-limit safe, never blocks dashboard publish)
+    let telegramSent = 0;
+    let telegramNotLinked = 0;
+    let telegramFailed = 0;
+    const telegramOutcomeByStudent = new Map();
+
+    if (sendToTelegram) {
+      const { safeSendMessage } = require('../../services/telegramBotService');
+      for (const item of prepared) {
+        if (!item.chatId) {
+          telegramNotLinked++;
+          telegramOutcomeByStudent.set(item.student.toString(), { status: 'not_linked', sentAt: null });
+          continue;
+        }
+        try {
+          const text = buildStudentPeriodicTelegramText({
+            studentName: item.studentName,
+            studentCustomId: item.studentCustomId,
+            grade: item.grade,
+            shift: item.shift,
+            studentType: item.studentType,
+            periodType,
+            periodLabel: cleanLabel,
+            startDate,
+            endDate,
+            stats: item.stats,
+            customNote,
+          });
+          const sent = await safeSendMessage(item.chatId, text);
+          if (sent) {
+            telegramSent++;
+            telegramOutcomeByStudent.set(item.student.toString(), { status: 'sent', sentAt: new Date() });
+          } else {
+            telegramFailed++;
+            telegramOutcomeByStudent.set(item.student.toString(), { status: 'failed', sentAt: null });
+          }
+        } catch {
+          telegramFailed++;
+          telegramOutcomeByStudent.set(item.student.toString(), { status: 'failed', sentAt: null });
+        }
+        // ~35ms pacing keeps safely under Telegram's 30 msg/sec broadcast ceiling
+        await new Promise((resolve) => setTimeout(resolve, 35));
+      }
+    }
+
+    // 5. Bulk-upsert to Student Dashboard (PeriodicAttendanceReport)
+    let dashboardSaved = 0;
+    if (sendToDashboard) {
+      const ops = prepared.map((item) => {
+        const tg = telegramOutcomeByStudent.get(item.student.toString()) || { status: 'skipped', sentAt: null };
+        return {
+          updateOne: {
+            filter: {
+              student: item.student,
+              periodType,
+              startDate,
+              endDate,
+            },
+            update: {
+              $set: {
+                studentCustomId: item.studentCustomId,
+                studentName: item.studentName,
+                grade: item.grade,
+                shift: item.shift,
+                studentType: item.studentType,
+                periodLabel: cleanLabel,
+                stats: item.stats,
+                customNote: String(customNote || '').trim(),
+                telegramStatus: tg.status,
+                telegramSentAt: tg.sentAt,
+                readAt: null,
+                batchId,
+                sentBy: sentById,
+                sentByName,
+              },
+            },
+            upsert: true,
+          },
+        };
+      });
+
+      const bulkRes = await PeriodicAttendanceReport.bulkWrite(ops, { ordered: false });
+      dashboardSaved = (bulkRes.upsertedCount || 0) + (bulkRes.modifiedCount || 0) + (bulkRes.matchedCount || 0);
+      // Use prepared.length as exact published count since matched+upserted covers every item
+      dashboardSaved = prepared.length;
+    }
+
+    const summaryParts = [];
+    if (sendToDashboard) summaryParts.push(`📊 ${dashboardSaved} ተማሪዎች ዳሽቦርድ ላይ ተቀምጧል`);
+    if (sendToTelegram) summaryParts.push(`✈️ ${telegramSent} ቴሌግራም ተልኳል`);
+
+    res.json({
+      success: true,
+      dryRun: false,
+      batchId,
+      periodType,
+      periodLabel: cleanLabel,
+      startDate,
+      endDate,
+      totalTargetStudents: prepared.length,
+      averageRate,
+      atRiskCount,
+      dashboardSaved,
+      telegramSent,
+      telegramNotLinked,
+      telegramFailed,
+      message: summaryParts.join(' • ') || 'ሪፖርቱ ተልኳል!',
+    });
+  } catch (err) {
+    console.error('Send periodic reports error:', err);
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+router.get('/periodic-history', async (req, res) => {
+  try {
+    const batches = await PeriodicAttendanceReport.aggregate([
+      { $sort: { updatedAt: -1 } },
+      {
+        $group: {
+          _id: '$batchId',
+          periodType: { $first: '$periodType' },
+          periodLabel: { $first: '$periodLabel' },
+          startDate: { $first: '$startDate' },
+          endDate: { $first: '$endDate' },
+          sentByName: { $first: '$sentByName' },
+          sentAt: { $max: '$updatedAt' },
+          totalStudents: { $sum: 1 },
+          telegramSent: {
+            $sum: { $cond: [{ $eq: ['$telegramStatus', 'sent'] }, 1, 0] },
+          },
+          avgRate: { $avg: '$stats.rate' },
+        },
+      },
+      { $sort: { sentAt: -1 } },
+      { $limit: 10 },
+    ]);
+
+    res.json({
+      success: true,
+      batches: batches.map((b) => ({
+        batchId: b._id,
+        periodType: b.periodType,
+        periodLabel: b.periodLabel,
+        startDate: b.startDate,
+        endDate: b.endDate,
+        sentByName: b.sentByName || 'Admin',
+        sentAt: b.sentAt,
+        totalStudents: b.totalStudents,
+        telegramSent: b.telegramSent,
+        averageRate: Math.round(b.avgRate || 0),
+      })),
+    });
+  } catch (err) {
+    console.error('Periodic history error:', err);
     res.status(500).json({ success: false, message: err.message });
   }
 });

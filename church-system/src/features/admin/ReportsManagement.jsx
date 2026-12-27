@@ -462,6 +462,150 @@ const ReportsManagement = () => {
   const [sendingTelegram, setSendingTelegram] = useState(false);
   const [telegramTarget, setTelegramTarget] = useState('self'); // 'self' | 'group' | 'both'
 
+  // Monthly / Quarterly Student Report Dispatch Modal State
+  const [showPeriodicModal, setShowPeriodicModal] = useState(false);
+  const [periodicType, setPeriodicType] = useState('monthly'); // 'monthly' | 'quarterly'
+  const [periodicLabel, setPeriodicLabel] = useState('');
+  const [periodicStart, setPeriodicStart] = useState('');
+  const [periodicEnd, setPeriodicEnd] = useState('');
+  const [periodicGrade, setPeriodicGrade] = useState('all');
+  const [periodicShift, setPeriodicShift] = useState('all');
+  const [periodicNote, setPeriodicNote] = useState('');
+  const [periodicToDashboard, setPeriodicToDashboard] = useState(true);
+  const [periodicToTelegram, setPeriodicToTelegram] = useState(true);
+  const [periodicPreview, setPeriodicPreview] = useState(null);
+  const [previewingPeriodic, setPreviewingPeriodic] = useState(false);
+  const [sendingPeriodic, setSendingPeriodic] = useState(false);
+  const [periodicResult, setPeriodicResult] = useState(null);
+  const [periodicHistory, setPeriodicHistory] = useState([]);
+
+  const initPeriodicDates = (pType) => {
+    const todayStr = getEthiopianLocalDateString();
+    const today = new Date(`${todayStr}T12:00:00Z`);
+    const s = new Date(today);
+    s.setUTCDate(s.getUTCDate() - (pType === 'quarterly' ? 89 : 29));
+    const sStr = s.toISOString().split('T')[0];
+    setPeriodicType(pType);
+    setPeriodicStart(sStr);
+    setPeriodicEnd(todayStr);
+    setPeriodicLabel(
+      pType === 'quarterly'
+        ? `የሩብ ዓመት ሪፖርት (${formatEthiopianDate(s)} — ${formatEthiopianDate(today)})`
+        : `ወርሃዊ ሪፖርት (${formatEthiopianDate(s)} — ${formatEthiopianDate(today)})`
+    );
+    setPeriodicPreview(null);
+    setPeriodicResult(null);
+    return { sStr, todayStr };
+  };
+
+  const fetchPeriodicHistory = async () => {
+    try {
+      const res = await apiFetch('/api/admin/reports/periodic-history');
+      if (res.ok) {
+        const json = await res.json();
+        if (Array.isArray(json?.batches)) setPeriodicHistory(json.batches);
+      }
+    } catch {
+      // non-fatal
+    }
+  };
+
+  const runPeriodicPreview = async (overrides = {}) => {
+    const pType = overrides.periodType || periodicType;
+    const sDate = overrides.startDate ?? periodicStart;
+    const eDate = overrides.endDate ?? periodicEnd;
+    const gVal = overrides.grade ?? periodicGrade;
+    const shVal = overrides.shift ?? periodicShift;
+    if (!sDate || !eDate) return;
+    setPreviewingPeriodic(true);
+    try {
+      const res = await apiFetch('/api/admin/reports/send-periodic', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          periodType: pType,
+          periodLabel: overrides.periodLabel ?? periodicLabel,
+          startDate: sDate,
+          endDate: eDate,
+          grade: gVal,
+          shift: shVal,
+          dryRun: true,
+        }),
+      });
+      const json = await res.json();
+      if (res.ok && json.success) {
+        setPeriodicPreview(json);
+      } else {
+        toast.error(json.message || 'ቅድመ-እይታ ማምጣት አልተቻለም');
+      }
+    } catch (err) {
+      toast.error(err.message || 'ቅድመ-እይታ ማምጣት አልተቻለም');
+    } finally {
+      setPreviewingPeriodic(false);
+    }
+  };
+
+  const openPeriodicModal = () => {
+    const { sStr, todayStr } = initPeriodicDates('monthly');
+    setPeriodicGrade(selectedGrade && selectedGrade !== 'all' ? selectedGrade : 'all');
+    setPeriodicShift(selectedShift || 'all');
+    setPeriodicNote('');
+    setPeriodicToDashboard(true);
+    setPeriodicToTelegram(true);
+    setShowPeriodicModal(true);
+    fetchPeriodicHistory();
+    runPeriodicPreview({
+      periodType: 'monthly',
+      startDate: sStr,
+      endDate: todayStr,
+      grade: selectedGrade && selectedGrade !== 'all' ? selectedGrade : 'all',
+      shift: selectedShift || 'all',
+    });
+  };
+
+  const handleSendPeriodicReports = async () => {
+    if (!periodicStart || !periodicEnd) {
+      toast.error('እባክዎ የመጀመሪያና የመጨረሻ ቀን ይምረጡ');
+      return;
+    }
+    if (!periodicToDashboard && !periodicToTelegram) {
+      toast.error('ቢያንስ ዳሽቦርድ ወይም ቴሌግራም ይምረጡ');
+      return;
+    }
+    setSendingPeriodic(true);
+    setPeriodicResult(null);
+    try {
+      const res = await apiFetch('/api/admin/reports/send-periodic', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          periodType: periodicType,
+          periodLabel: periodicLabel.trim(),
+          startDate: periodicStart,
+          endDate: periodicEnd,
+          grade: periodicGrade,
+          shift: periodicShift,
+          customNote: periodicNote.trim(),
+          sendToDashboard: periodicToDashboard,
+          sendToTelegram: periodicToTelegram,
+          dryRun: false,
+        }),
+      });
+      const json = await res.json();
+      if (res.ok && json.success) {
+        setPeriodicResult(json);
+        toast.success(json.message || 'ሪፖርቱ ለተማሪዎች ተልኳል!');
+        fetchPeriodicHistory();
+      } else {
+        toast.error(json.message || 'ሪፖርቱን መላክ አልተቻለም');
+      }
+    } catch (err) {
+      toast.error(err.message || 'ሪፖርቱን መላክ አልተቻለም');
+    } finally {
+      setSendingPeriodic(false);
+    }
+  };
+
   const applyDatePreset = (preset) => {
     const todayStr = getEthiopianLocalDateString();
     if (preset === 'all') {
@@ -481,6 +625,11 @@ const ReportsManagement = () => {
     } else if (preset === '30d') {
       const s = new Date(today);
       s.setUTCDate(s.getUTCDate() - 29);
+      setStartDate(s.toISOString().split('T')[0]);
+      setEndDate(todayStr);
+    } else if (preset === '90d') {
+      const s = new Date(today);
+      s.setUTCDate(s.getUTCDate() - 89);
       setStartDate(s.toISOString().split('T')[0]);
       setEndDate(todayStr);
     }
@@ -2555,45 +2704,55 @@ const ReportsManagement = () => {
         subtitle="አጠቃላይ፣ በተማሪ፣ በክፍል፣ በኮርስ፣ በመምህር ወይም በቀን ዝርዝር ሪፖርቶችን ያመንጩ፣ በExcel/CSV ያውርዱ ወይም ወደ ቴሌግራም ይላኩ።"
         icon={FileText}
         actions={
-          data && (
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-1.5 bg-surface-card border border-subtle rounded-lg px-2 py-1">
-                <select
-                  value={telegramTarget}
-                  onChange={(e) => setTelegramTarget(e.target.value)}
-                  className="text-xs bg-transparent text-main focus:outline-none"
-                  title="የቴሌግራም መድረሻ"
-                >
-                  <option value="self">ወደ እኔ (Admin DM)</option>
-                  <option value="group">ወደ ክፍል ግሩፕ</option>
-                  <option value="both">ሁለቱም</option>
-                </select>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={openPeriodicModal}
+              className="shadow-sm font-semibold bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600"
+            >
+              <Calendar className="w-3.5 h-3.5 mr-1.5" /> ወርሃዊ / ሩብ ዓመት ላክ
+            </Button>
+            {data && (
+              <>
+                <div className="flex items-center gap-1.5 bg-surface-card border border-subtle rounded-lg px-2 py-1">
+                  <select
+                    value={telegramTarget}
+                    onChange={(e) => setTelegramTarget(e.target.value)}
+                    className="text-xs bg-transparent text-main focus:outline-none"
+                    title="የቴሌግራም መድረሻ"
+                  >
+                    <option value="self">ወደ እኔ (Admin DM)</option>
+                    <option value="group">ወደ ክፍል ግሩፕ</option>
+                    <option value="both">ሁለቱም</option>
+                  </select>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={handleSendToTelegram}
+                    disabled={sendingTelegram}
+                    className="shadow-sm font-semibold"
+                  >
+                    <Send className="w-3.5 h-3.5 mr-1" /> {sendingTelegram ? 'በመላክ ላይ...' : 'ወደ ቴሌግራም ላክ'}
+                  </Button>
+                </div>
                 <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={handleSendToTelegram}
-                  disabled={sendingTelegram}
-                  className="shadow-sm font-semibold"
+                  variant="outline"
+                  onClick={handlePrint}
+                  className="shadow-sm"
                 >
-                  <Send className="w-3.5 h-3.5 mr-1" /> {sendingTelegram ? 'በመላክ ላይ...' : 'ወደ ቴሌግራም ላክ'}
+                  <Printer className="w-4 h-4 mr-1.5" /> አትም / PDF
                 </Button>
-              </div>
-              <Button
-                variant="outline"
-                onClick={handlePrint}
-                className="shadow-sm"
-              >
-                <Printer className="w-4 h-4 mr-1.5" /> አትም / PDF
-              </Button>
-              <Button
-                variant="outline"
-                onClick={() => downloadCSV(generateCSV(data, reportType), `${reportType}-report-${getEthiopianLocalDateString()}.csv`)}
-                className="shadow-sm"
-              >
-                <Download className="w-4 h-4 mr-1.5" /> CSV
-              </Button>
-            </div>
-          )
+                <Button
+                  variant="outline"
+                  onClick={() => downloadCSV(generateCSV(data, reportType), `${reportType}-report-${getEthiopianLocalDateString()}.csv`)}
+                  className="shadow-sm"
+                >
+                  <Download className="w-4 h-4 mr-1.5" /> CSV
+                </Button>
+              </>
+            )}
+          </div>
         }
       />
       </div>
@@ -2907,7 +3066,8 @@ const ReportsManagement = () => {
             {[
               { id: 'today', label: 'ዛሬ' },
               { id: '7d', label: 'ያለፉት 7 ቀናት' },
-              { id: '30d', label: 'ያለፉት 30 ቀናት' },
+              { id: '30d', label: 'ወርሃዊ (30 ቀናት)' },
+              { id: '90d', label: 'ሩብ ዓመት (90 ቀናት)' },
               { id: 'all', label: 'ሁሉም ጊዜ' },
             ].map((p) => (
               <button
@@ -2941,6 +3101,257 @@ const ReportsManagement = () => {
           {reportType === 'course' && renderCourseReport()}
           {reportType === 'teacher' && renderTeacherReport()}
           {reportType === 'date' && renderDateReport()}
+        </div>
+      )}
+
+      {/* Monthly / Quarterly Student Attendance Report Dispatch Modal */}
+      {showPeriodicModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs print:hidden">
+          <div className="bg-surface-card border border-subtle rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-5 sm:p-6 space-y-5">
+            <div className="flex items-start justify-between gap-3 border-b border-subtle pb-3">
+              <div>
+                <h3 className="text-base sm:text-lg font-black text-main flex items-center gap-2">
+                  <Calendar className="w-5 h-5 text-emerald-600" />
+                  ወርሃዊ / ሩብ ዓመት የመገኘት ሪፖርት ለተማሪዎች መላኪያ
+                </h3>
+                <p className="text-xs text-muted mt-0.5">
+                  ለእያንዳንዱ ተማሪ የራሱን ትክክለኛ የመገኘት ሪፖርት ወደ ተማሪ ዳሽቦርድ እና ወደ ቴሌግራም በአንድ ጊዜ ይላኩ።
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPeriodicModal(false)}
+                className="p-1.5 rounded-lg text-muted hover:text-main hover:bg-surface-page cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Period Type Toggle */}
+            <div className="grid grid-cols-2 gap-2.5">
+              {[
+                { id: 'monthly', title: '📊 ወርሃዊ ሪፖርት (Monthly)', sub: 'ያለፉት 30 ቀናት' },
+                { id: 'quarterly', title: '📆 የሩብ ዓመት ሪፖርት (Quarterly)', sub: 'ያለፉት 90 ቀናት' },
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    const { sStr, todayStr } = initPeriodicDates(opt.id);
+                    runPeriodicPreview({ periodType: opt.id, startDate: sStr, endDate: todayStr });
+                  }}
+                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                    periodicType === opt.id
+                      ? 'border-brand-primary bg-brand-primary/10 ring-1 ring-brand-primary/30'
+                      : 'border-subtle bg-surface-page hover:border-brand-primary/40'
+                  }`}
+                >
+                  <div className="text-xs sm:text-sm font-bold text-main">{opt.title}</div>
+                  <div className="text-[11px] text-muted mt-0.5">{opt.sub}</div>
+                </button>
+              ))}
+            </div>
+
+            {/* Period Label & Date Range */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-main mb-1">የሪፖርት ርዕስ / ስም (Period Label)</label>
+                <input
+                  type="text"
+                  value={periodicLabel}
+                  onChange={(e) => setPeriodicLabel(e.target.value)}
+                  placeholder="ምሳሌ፦ የታኅሣሥ ወር ሪፖርት ወይም 1ኛ ሩብ ዓመት"
+                  className="w-full px-3 py-2 text-sm rounded-xl border border-subtle bg-surface-page text-main focus:outline-none focus:ring-2 focus:ring-brand-primary/30"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-main mb-1">ከቀን (Start Date)</label>
+                <input
+                  type="date"
+                  value={periodicStart}
+                  onChange={(e) => {
+                    setPeriodicStart(e.target.value);
+                    setPeriodicPreview(null);
+                  }}
+                  className="w-full px-3 py-2 text-sm rounded-xl border border-subtle bg-surface-page text-main"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-main mb-1">እስከ ቀን (End Date)</label>
+                <input
+                  type="date"
+                  value={periodicEnd}
+                  onChange={(e) => {
+                    setPeriodicEnd(e.target.value);
+                    setPeriodicPreview(null);
+                  }}
+                  className="w-full px-3 py-2 text-sm rounded-xl border border-subtle bg-surface-page text-main"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-main mb-1">ክፍል (Grade)</label>
+                <select
+                  value={periodicGrade}
+                  onChange={(e) => {
+                    setPeriodicGrade(e.target.value);
+                    setPeriodicPreview(null);
+                  }}
+                  className="w-full px-3 py-2 text-sm rounded-xl border border-subtle bg-surface-page text-main"
+                >
+                  <option value="all">ሁሉም ክፍሎች</option>
+                  {grades.map((g) => (
+                    <option key={g} value={g}>{formatGradeAmharic(g)}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-main mb-1">ፈረቃ (Shift)</label>
+                <select
+                  value={periodicShift}
+                  onChange={(e) => {
+                    setPeriodicShift(e.target.value);
+                    setPeriodicPreview(null);
+                  }}
+                  className="w-full px-3 py-2 text-sm rounded-xl border border-subtle bg-surface-page text-main"
+                >
+                  <option value="all">ሁሉም ፈረቃ</option>
+                  <option value="weekend">☀️ ቀን / ቅዳሜና እሁድ</option>
+                  <option value="night">🌙 የማታ ፈረቃ</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Delivery Channels */}
+            <div className="flex flex-wrap items-center gap-4 p-3 rounded-xl bg-surface-page border border-subtle text-xs">
+              <label className="inline-flex items-center gap-2 font-semibold text-main cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={periodicToDashboard}
+                  onChange={(e) => setPeriodicToDashboard(e.target.checked)}
+                  className="w-4 h-4 rounded accent-blue-600"
+                />
+                📊 ወደ ተማሪ ዳሽቦርድ (Student Dashboard)
+              </label>
+              <label className="inline-flex items-center gap-2 font-semibold text-main cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={periodicToTelegram}
+                  onChange={(e) => setPeriodicToTelegram(e.target.checked)}
+                  className="w-4 h-4 rounded accent-emerald-600"
+                />
+                ✈️ ወደ ተማሪ ቴሌግራም (Telegram DM)
+              </label>
+            </div>
+
+            {/* Optional Note */}
+            <div>
+              <label className="block text-xs font-semibold text-main mb-1">አማራጭ መልእክት (Optional Note)</label>
+              <input
+                type="text"
+                value={periodicNote}
+                onChange={(e) => setPeriodicNote(e.target.value)}
+                placeholder="ምሳሌ፦ በርቱ! በሚቀጥለው ወር ሙሉ ተገኝነት እናስመዝግብ።"
+                className="w-full px-3 py-2 text-sm rounded-xl border border-subtle bg-surface-page text-main focus:outline-none focus:ring-2 focus:ring-brand-primary/30"
+              />
+            </div>
+
+            {/* Live Preview Box */}
+            <div className="p-3.5 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/50 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-main">ቅድመ-እይታ (Recipient Preview)</span>
+                <button
+                  type="button"
+                  onClick={() => runPeriodicPreview()}
+                  disabled={previewingPeriodic}
+                  className="text-xs font-bold text-brand-primary hover:underline cursor-pointer"
+                >
+                  {previewingPeriodic ? 'በማስላት ላይ...' : '🔄 አድስ (Refresh Preview)'}
+                </button>
+              </div>
+              {periodicPreview ? (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                  <div className="bg-surface-card p-2 rounded-lg border border-subtle">
+                    <span className="text-[10px] text-muted block">ተማሪዎች (Dashboard)</span>
+                    <strong className="text-base font-black text-main">{periodicPreview.totalTargetStudents ?? 0}</strong>
+                  </div>
+                  <div className="bg-surface-card p-2 rounded-lg border border-subtle">
+                    <span className="text-[10px] text-muted block">ቴሌግራም የተገናኙ</span>
+                    <strong className="text-base font-black text-emerald-600">{periodicPreview.linkedTelegramCount ?? 0}</strong>
+                  </div>
+                  <div className="bg-surface-card p-2 rounded-lg border border-subtle">
+                    <span className="text-[10px] text-muted block">አማካይ ምጣኔ</span>
+                    <strong className="text-base font-black text-brand-primary">{periodicPreview.averageRate ?? 0}%</strong>
+                  </div>
+                  <div className="bg-surface-card p-2 rounded-lg border border-subtle">
+                    <span className="text-[10px] text-muted block">ዝቅተኛ (&lt;75%)</span>
+                    <strong className="text-base font-black text-rose-600">{periodicPreview.atRiskCount ?? 0}</strong>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-muted">
+                  {previewingPeriodic ? 'ተማሪዎችን በመቁጠር ላይ...' : 'ማጣሪያውን ከቀየሩ «አድስ» ይጫኑ።'}
+                </p>
+              )}
+            </div>
+
+            {/* Dispatch Result */}
+            {periodicResult && (
+              <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-800 text-xs space-y-1">
+                <p className="font-bold text-emerald-800 dark:text-emerald-300">✅ {periodicResult.message}</p>
+                {periodicToTelegram && (
+                  <p className="text-emerald-700 dark:text-emerald-400">
+                    ቴሌግራም፦ {periodicResult.telegramSent} ተልኳል • {periodicResult.telegramNotLinked} ቴሌግራም ያልተገናኙ
+                    {periodicResult.telegramFailed > 0 ? ` • ${periodicResult.telegramFailed} ያልተሳኩ` : ''}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Action Buttons */}
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-subtle">
+              <Button variant="outline" onClick={() => setShowPeriodicModal(false)}>
+                ዝጋ
+              </Button>
+              <Button
+                variant="primary"
+                onClick={handleSendPeriodicReports}
+                disabled={sendingPeriodic || previewingPeriodic || (!periodicToDashboard && !periodicToTelegram)}
+                className="font-bold bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600"
+              >
+                <Send className="w-4 h-4 mr-1.5" />
+                {sendingPeriodic ? 'በመላክ ላይ... (እባክዎ ይጠብቁ)' : 'ሪፖርቱን ላክ (Send Now)'}
+              </Button>
+            </div>
+
+            {/* Recent Sent Batches */}
+            {periodicHistory.length > 0 && (
+              <div className="pt-3 border-t border-subtle space-y-2">
+                <p className="text-xs font-bold text-muted">ቀድሞ የተላኩ ሪፖርቶች (Recent Dispatches)</p>
+                <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                  {periodicHistory.slice(0, 5).map((b) => (
+                    <div
+                      key={b.batchId}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-surface-page border border-subtle text-[11px]"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-bold text-main">
+                          {b.periodType === 'quarterly' ? '📆 ' : '📊 '}
+                          {b.periodLabel}
+                        </span>
+                        <span className="text-muted ml-2">({b.startDate} — {b.endDate})</span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0 text-muted">
+                        <span>👥 {b.totalStudents}</span>
+                        <span>✈️ {b.telegramSent}</span>
+                        <span className="font-bold text-brand-primary">{b.averageRate}%</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>
