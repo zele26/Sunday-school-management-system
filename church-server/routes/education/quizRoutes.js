@@ -5,6 +5,7 @@ const { protect, authorize } = require('../../middleware/auth');
 const Quiz = require('../../models/education/Quiz');
 const Question = require('../../models/education/Question');
 const ExamResult = require('../../models/education/ExamResult');
+const ExamSession = require('../../models/education/ExamSession');
 const Student = require('../../models/Student');
 const Course = require('../../models/education/Course');
 const Resource = require('../../models/education/Resource');
@@ -74,6 +75,15 @@ const getCourseGradesList = (courseObj) => {
     ? [courseObj.grade]
     : [];
   return Array.from(new Set(raw.filter(Boolean)));
+};
+
+const shuffleArray = (arr = []) => {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
 };
 
 const getQuizScheduleStatus = (quiz) => {
@@ -287,6 +297,10 @@ router.post('/', authorize(...ADMIN_TEACHER_ROLES), async (req, res) => {
       passingMark,
       maxAttempts,
       randomQuestions,
+      shuffleOptions,
+      requireHonorPledge,
+      strictMode,
+      maxTabSwitches,
       showAnswersAfterSubmit,
       published,
       questions: questionsInput,
@@ -317,6 +331,10 @@ router.post('/', authorize(...ADMIN_TEACHER_ROLES), async (req, res) => {
       passingMark: Math.min(100, Math.max(0, Number(passingMark ?? 50))),
       maxAttempts: Math.max(1, Number(maxAttempts) || 1),
       randomQuestions: Boolean(randomQuestions),
+      shuffleOptions: shuffleOptions !== false,
+      requireHonorPledge: requireHonorPledge !== false,
+      strictMode: Boolean(strictMode),
+      maxTabSwitches: Math.min(20, Math.max(1, Number(maxTabSwitches) || 3)),
       showAnswersAfterSubmit: showAnswersAfterSubmit !== false,
       published: published !== false,
       createdBy: req.user._id,
@@ -364,6 +382,10 @@ router.put('/:quizId', authorize(...ADMIN_TEACHER_ROLES), async (req, res) => {
       passingMark,
       maxAttempts,
       randomQuestions,
+      shuffleOptions,
+      requireHonorPledge,
+      strictMode,
+      maxTabSwitches,
       showAnswersAfterSubmit,
       published,
       questions: questionsInput,
@@ -389,6 +411,10 @@ router.put('/:quizId', authorize(...ADMIN_TEACHER_ROLES), async (req, res) => {
     if (passingMark !== undefined) quiz.passingMark = Math.min(100, Math.max(0, Number(passingMark)));
     if (maxAttempts !== undefined) quiz.maxAttempts = Math.max(1, Number(maxAttempts) || 1);
     if (randomQuestions !== undefined) quiz.randomQuestions = Boolean(randomQuestions);
+    if (shuffleOptions !== undefined) quiz.shuffleOptions = Boolean(shuffleOptions);
+    if (requireHonorPledge !== undefined) quiz.requireHonorPledge = Boolean(requireHonorPledge);
+    if (strictMode !== undefined) quiz.strictMode = Boolean(strictMode);
+    if (maxTabSwitches !== undefined) quiz.maxTabSwitches = Math.min(20, Math.max(1, Number(maxTabSwitches) || 3));
     if (showAnswersAfterSubmit !== undefined) quiz.showAnswersAfterSubmit = Boolean(showAnswersAfterSubmit);
     if (published !== undefined) quiz.published = Boolean(published);
 
@@ -798,10 +824,42 @@ router.get('/:quizId/take', async (req, res) => {
 
     let questions = await Question.find({ quiz: req.params.quizId })
       .select('-correctAnswer -explanation')
-      .sort({ order: 1, createdAt: 1 });
+      .sort({ order: 1, createdAt: 1 })
+      .lean();
 
     if (quiz.randomQuestions && questions.length > 1) {
-      questions = [...questions].sort(() => Math.random() - 0.5);
+      questions = shuffleArray(questions);
+    }
+
+    // Shuffle Multiple Choice answer options per student (grading matches by text value, not index)
+    if (quiz.shuffleOptions !== false) {
+      questions = questions.map((q) =>
+        q.type === 'Multiple Choice' && Array.isArray(q.options) && q.options.length > 1
+          ? { ...q, options: shuffleArray(q.options) }
+          : q
+      );
+    }
+
+    // Check if an active server-tracked session already exists for this attempt (prevents timer reset)
+    const nextAttemptNumber = attemptsUsed + 1;
+    const existingSession = await ExamSession.findOne({
+      quiz: quiz._id,
+      student: student._id,
+      attemptNumber: nextAttemptNumber,
+      completed: false,
+    }).lean();
+
+    let activeSession = null;
+    if (existingSession) {
+      const remainingSeconds =
+        existingSession.expiresAt
+          ? Math.max(0, Math.round((new Date(existingSession.expiresAt).getTime() - Date.now()) / 1000))
+          : null;
+      activeSession = {
+        startedAt: existingSession.startedAt,
+        expiresAt: existingSession.expiresAt,
+        remainingSeconds,
+      };
     }
 
     res.json({
@@ -809,9 +867,73 @@ router.get('/:quizId/take', async (req, res) => {
       questions,
       attemptsUsed,
       maxAttempts,
+      activeSession,
     });
   } catch (err) {
     console.error('Take quiz error:', err);
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// ---------- Student: lock server-side exam start timestamp (tamper-proof timer) ----------
+router.post('/:quizId/start', async (req, res) => {
+  try {
+    const student = await resolveStudentForUser(req.user);
+    if (!student) return res.status(403).json({ message: 'የተማሪ መገለጫ አልተገኘም' });
+
+    const quiz = await Quiz.findById(req.params.quizId).populate('course', 'name grade grades');
+    if (!quiz) return res.status(404).json({ message: 'ፈተናው አልተገኘም' });
+
+    if (!isStudentEligibleForQuiz(quiz, student)) {
+      return res.status(403).json({ message: 'ይህ ፈተና ለእርስዎ ክፍል አልተመደበም' });
+    }
+
+    const scheduleStatus = getQuizScheduleStatus(quiz);
+    if (scheduleStatus !== 'open') {
+      return res.status(400).json({
+        message: scheduleStatus === 'upcoming' ? 'ይህ ፈተና ገና አልተከፈተም' : 'የዚህ ፈተና የመውሰጃ ጊዜ አልቋል',
+      });
+    }
+
+    const attemptsUsed = await ExamResult.countDocuments({ quiz: quiz._id, student: student._id });
+    const maxAttempts = Math.max(1, Number(quiz.maxAttempts) || 1);
+    if (attemptsUsed >= maxAttempts) {
+      return res.status(400).json({ message: 'ይህን ፈተና ቀድመው ወስደዋል።' });
+    }
+
+    const attemptNumber = attemptsUsed + 1;
+    let session = await ExamSession.findOne({
+      quiz: quiz._id,
+      student: student._id,
+      attemptNumber,
+    });
+
+    if (!session) {
+      const startedAt = new Date();
+      const expiresAt =
+        quiz.duration > 0 ? new Date(startedAt.getTime() + Math.round(quiz.duration * 60 * 1000)) : null;
+      session = await ExamSession.create({
+        quiz: quiz._id,
+        student: student._id,
+        attemptNumber,
+        startedAt,
+        expiresAt,
+      });
+    }
+
+    const remainingSeconds =
+      session.expiresAt
+        ? Math.max(0, Math.round((new Date(session.expiresAt).getTime() - Date.now()) / 1000))
+        : null;
+
+    res.json({
+      success: true,
+      startedAt: session.startedAt,
+      expiresAt: session.expiresAt,
+      remainingSeconds,
+    });
+  } catch (err) {
+    console.error('Start quiz session error:', err);
     res.status(500).json({ message: err.message });
   }
 });
@@ -836,7 +958,38 @@ router.post('/:quizId/submit', async (req, res) => {
     }
 
     const answersInput = Array.isArray(req.body.answers) ? req.body.answers : [];
-    const timeSpentSeconds = Math.max(0, Number(req.body.timeSpentSeconds) || 0);
+    const clientTimeSpentSeconds = Math.max(0, Number(req.body.timeSpentSeconds) || 0);
+    const tabSwitchCount = Math.min(999, Math.max(0, Number(req.body.tabSwitchCount) || 0));
+    const copyAttempts = Math.min(999, Math.max(0, Number(req.body.copyAttempts) || 0));
+    const honorPledgeAccepted = Boolean(req.body.honorPledgeAccepted);
+    const rawAutoReason = String(req.body.autoSubmittedReason || '');
+    const autoSubmittedReason = ['timeout', 'tab_switches'].includes(rawAutoReason) ? rawAutoReason : '';
+
+    const attemptNumber = attemptsUsed + 1;
+
+    // Resolve authoritative server-side timer from ExamSession
+    const activeSession = await ExamSession.findOne({
+      quiz: quiz._id,
+      student: student._id,
+      attemptNumber,
+    });
+
+    let timeSpentSeconds = clientTimeSpentSeconds;
+    let serverTimeExceeded = false;
+    if (activeSession?.startedAt) {
+      const serverElapsed = Math.max(1, Math.round((Date.now() - new Date(activeSession.startedAt).getTime()) / 1000));
+      timeSpentSeconds = serverElapsed;
+      if (quiz.duration > 0) {
+        // 90-second grace buffer for slow mobile networks before marking exceeded
+        const allowedWithGrace = Math.round(quiz.duration * 60) + 90;
+        if (serverElapsed > allowedWithGrace) {
+          serverTimeExceeded = true;
+        }
+      }
+      activeSession.completed = true;
+      activeSession.completedAt = new Date();
+      await activeSession.save().catch(() => {});
+    }
 
     const questions = await Question.find({ quiz: req.params.quizId }).sort({ order: 1, createdAt: 1 });
     const answerMap = new Map(
@@ -904,7 +1057,6 @@ router.post('/:quizId/submit', async (req, res) => {
     const passingMark = Number(quiz.passingMark ?? 50);
     const passed = percentage >= passingMark;
 
-    const attemptNumber = attemptsUsed + 1;
     const remainingAttempts = Math.max(0, maxAttempts - attemptNumber);
 
     const result = await ExamResult.create({
@@ -918,6 +1070,11 @@ router.post('/:quizId/submit', async (req, res) => {
       attemptNumber,
       timeSpentSeconds,
       needsManualGrading,
+      tabSwitchCount,
+      copyAttempts,
+      honorPledgeAccepted,
+      autoSubmittedReason,
+      serverTimeExceeded,
     });
 
     res.json({

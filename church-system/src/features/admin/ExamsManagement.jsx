@@ -74,6 +74,10 @@ const INITIAL_FORM = {
   passingMark: 50,
   maxAttempts: 1,
   randomQuestions: false,
+  shuffleOptions: true,
+  requireHonorPledge: true,
+  strictMode: false,
+  maxTabSwitches: 3,
   showAnswersAfterSubmit: true,
   published: true,
 };
@@ -180,6 +184,10 @@ const ExamsManagement = () => {
           passingMark: Number(qz.passingMark ?? 50),
           maxAttempts: Number(qz.maxAttempts) || 1,
           randomQuestions: Boolean(qz.randomQuestions),
+          shuffleOptions: qz.shuffleOptions !== false,
+          requireHonorPledge: qz.requireHonorPledge !== false,
+          strictMode: Boolean(qz.strictMode),
+          maxTabSwitches: Number(qz.maxTabSwitches) || 3,
           showAnswersAfterSubmit: qz.showAnswersAfterSubmit !== false,
           published: qz.published !== false,
         });
@@ -1117,35 +1125,84 @@ const ExamsManagement = () => {
                     </div>
                   </div>
 
-                  {/* Toggles */}
-                  <div className="flex flex-wrap gap-4 pt-1">
-                    <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={form.published}
-                        onChange={(e) => setForm({ ...form, published: e.target.checked })}
-                        className="rounded text-[#1657b8]"
-                      />
-                      ወዲያውኑ ለተማሪዎች ይታተም (Publish Now)
-                    </label>
-                    <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={form.showAnswersAfterSubmit}
-                        onChange={(e) => setForm({ ...form, showAnswersAfterSubmit: e.target.checked })}
-                        className="rounded text-[#1657b8]"
-                      />
-                      ከጨረሱ በኋላ ትክክለኛ መልስ ይታይ
-                    </label>
-                    <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={form.randomQuestions}
-                        onChange={(e) => setForm({ ...form, randomQuestions: e.target.checked })}
-                        className="rounded text-[#1657b8]"
-                      />
-                      ጥያቄዎችን በዘፈቀደ ደባልቅ (Shuffle)
-                    </label>
+                  {/* Toggles & Integrity Controls */}
+                  <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
+                    <div className="flex flex-wrap gap-x-5 gap-y-2.5">
+                      <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={form.published}
+                          onChange={(e) => setForm({ ...form, published: e.target.checked })}
+                          className="rounded text-[#1657b8]"
+                        />
+                        ወዲያውኑ ለተማሪዎች ይታተም (Publish Now)
+                      </label>
+                      <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={form.showAnswersAfterSubmit}
+                          onChange={(e) => setForm({ ...form, showAnswersAfterSubmit: e.target.checked })}
+                          className="rounded text-[#1657b8]"
+                        />
+                        ከጨረሱ በኋላ ትክክለኛ መልስ ይታይ
+                      </label>
+                      <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={form.randomQuestions}
+                          onChange={(e) => setForm({ ...form, randomQuestions: e.target.checked })}
+                          className="rounded text-[#1657b8]"
+                        />
+                        ጥያቄዎችን ደባልቅ (Shuffle Qs)
+                      </label>
+                      <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={form.shuffleOptions}
+                          onChange={(e) => setForm({ ...form, shuffleOptions: e.target.checked })}
+                          className="rounded text-[#1657b8]"
+                        />
+                        🔀 ምርጫዎችን ደባልቅ (Shuffle Options)
+                      </label>
+                      <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={form.requireHonorPledge}
+                          onChange={(e) => setForm({ ...form, requireHonorPledge: e.target.checked })}
+                          className="rounded text-[#1657b8]"
+                        />
+                        ✝️ የታማኝነት ቃል ኪዳን (Honor Pledge)
+                      </label>
+                    </div>
+
+                    <div className="pt-2.5 border-t border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3">
+                      <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={form.strictMode}
+                          onChange={(e) => setForm({ ...form, strictMode: e.target.checked })}
+                          className="rounded text-amber-600"
+                        />
+                        <span>
+                          🛡️ ጥብቅ ሁነታ (Strict Mode — ለግማሽ/ማጠቃለያ ፈተናዎች ከገጽ ሲወጡ በራስ-ሰር ያስገባል)
+                        </span>
+                      </label>
+                      {form.strictMode && (
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="font-bold text-slate-500">የገጽ መውጣት ገደብ:</span>
+                          <input
+                            type="number"
+                            min="1"
+                            max="10"
+                            value={form.maxTabSwitches}
+                            onChange={(e) =>
+                              setForm({ ...form, maxTabSwitches: Math.max(1, Number(e.target.value) || 3) })
+                            }
+                            className="w-16 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-bold text-center"
+                          />
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
               ) : (
@@ -1465,7 +1522,35 @@ const ExamsManagement = () => {
                                   {formatEthiopianDate(r.submittedAt)}
                                 </p>
                               </div>
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                                {/* Quiet Integrity Indicator for Teachers */}
+                                {(() => {
+                                  const switches = Number(r.tabSwitchCount) || 0;
+                                  if (r.autoSubmittedReason === 'tab_switches' || switches >= 4) {
+                                    return (
+                                      <Badge variant="danger" size="xs" title="ተማሪው ከፈተናው ገጽ ብዙ ጊዜ ወጥቷል">
+                                        🔴 👀 {switches}× ገጽ ወጥቷል
+                                      </Badge>
+                                    );
+                                  }
+                                  if (switches > 0) {
+                                    return (
+                                      <Badge variant="warning" size="xs" title="ተማሪው ከፈተናው ገጽ ወጥቶ ተመልሷል">
+                                        🟡 👀 {switches}×
+                                      </Badge>
+                                    );
+                                  }
+                                  return (
+                                    <Badge variant="neutral" size="xs" title="ያለ መቆራረጥ የተሠራ">
+                                      🟢 ንጹሕ
+                                    </Badge>
+                                  );
+                                })()}
+                                {r.serverTimeExceeded && (
+                                  <Badge variant="warning" size="xs" title="ከተሰጠው ሰዓት በላይ ቆይቷል">
+                                    ⏱️ ሰዓት አልፏል
+                                  </Badge>
+                                )}
                                 {r.needsManualGrading && (
                                   <Badge variant="gold" size="xs">እርማት ይፈልጋል</Badge>
                                 )}
@@ -1482,6 +1567,40 @@ const ExamsManagement = () => {
 
                             {isOpen && (
                               <div className="p-4 space-y-3 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800">
+                                {/* Compact Integrity & Timing Summary */}
+                                <div className="flex flex-wrap items-center gap-3 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                                  <span>
+                                    ⏱️ የፈጀው ጊዜ:{' '}
+                                    <strong>
+                                      {r.timeSpentSeconds
+                                        ? `${Math.floor(r.timeSpentSeconds / 60)} ደቂቃ ${r.timeSpentSeconds % 60} ሰከንድ`
+                                        : '—'}
+                                    </strong>
+                                  </span>
+                                  <span>
+                                    👀 ከገጽ መውጣት: <strong>{Number(r.tabSwitchCount) || 0}×</strong>
+                                  </span>
+                                  {Number(r.copyAttempts) > 0 && (
+                                    <span className="text-amber-700 dark:text-amber-300">
+                                      📋 ቅጂ ሙከራ: <strong>{r.copyAttempts}×</strong>
+                                    </span>
+                                  )}
+                                  {r.honorPledgeAccepted && (
+                                    <span className="text-emerald-700 dark:text-emerald-400">
+                                      ✝️ ቃል ኪዳን ተቀብሏል
+                                    </span>
+                                  )}
+                                  {r.autoSubmittedReason === 'tab_switches' && (
+                                    <span className="text-rose-600 dark:text-rose-400 font-bold">
+                                      🛡️ በጥብቅ ሁነታ በራስ-ሰር ገብቷል
+                                    </span>
+                                  )}
+                                  {r.autoSubmittedReason === 'timeout' && (
+                                    <span className="text-amber-600 dark:text-amber-400 font-bold">
+                                      ⏰ ሰዓቱ ሲያልቅ በራስ-ሰር ገብቷል
+                                    </span>
+                                  )}
+                                </div>
                                 {(resultsModal.questions || []).map((q, idx) => {
                                   const ans = (r.answers || []).find(
                                     (a) => String(a.question) === String(q._id)
