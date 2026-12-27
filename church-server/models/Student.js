@@ -22,6 +22,8 @@ const studentSchema = new mongoose.Schema({
   woreda: { type: String, default: '' },       // ወረዳ
   kebele: { type: String, default: '' },       // ቀበሌ / የቤት ቁጥር
   shift: { type: String, default: '' },        // የቀን (weekend) ወይም የማታ (night)
+  previousShift: { type: String, default: '' }, // tracks prior shift when student transfers Night <-> Weekend
+  shiftChangedAt: { type: Date, default: null },
   address: { type: String, default: '' },
   grade: { type: String, required: true },
   batch: { type: String, default: null },          // for distance students

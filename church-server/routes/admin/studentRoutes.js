@@ -962,7 +962,15 @@ router.put('/:id', protect, authorize('admin'), async (req, res) => {
     if (subcity !== undefined) student.subcity = subcity;
     if (woreda !== undefined) student.woreda = woreda;
     if (kebele !== undefined) student.kebele = kebele;
-    if (shift !== undefined) student.shift = shift;
+    if (shift !== undefined) {
+      const oldShiftNorm = /night|ማታ/i.test(String(student.shift || '')) ? 'night' : (student.shift ? 'weekend' : '');
+      const newShiftNorm = /night|ማታ/i.test(String(shift || '')) ? 'night' : (shift ? 'weekend' : '');
+      if (oldShiftNorm && newShiftNorm && oldShiftNorm !== newShiftNorm) {
+        student.previousShift = student.shift;
+        student.shiftChangedAt = new Date();
+      }
+      student.shift = shift;
+    }
     if (grade !== undefined) student.grade = grade.trim();
     if (address !== undefined) student.address = address;
     if (educationLevel !== undefined) student.educationLevel = educationLevel;

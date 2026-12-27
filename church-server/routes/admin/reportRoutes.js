@@ -766,13 +766,18 @@ router.get('/grade/:grade', async (req, res) => {
         else if (r.status === 'Absent') recordedAbsent++;
       }
 
-      // Expected sessions for this student
+      // Expected sessions for this student:
+      // In Auto mode, use the student's actual recorded sessions in this grade/shift so students who
+      // transferred shifts (e.g. Night -> Weekend) or registered mid-year are NOT charged fake absences
+      // for sessions that happened before they joined this shift!
+      // (Every active student already receives explicit Absent records on session close via sessionAutoCloseService.)
       const studentTotalSessions = hasManualOverride
         ? totalSessionsHeld
-        : Math.max(totalSessionsHeld, dedupedRecords.length);
+        : dedupedRecords.length;
 
-      // Missed includes recordedAbsent + any unrecorded sessions (no double counting)
-      const totalMissed = Math.max(recordedAbsent, Math.max(0, studentTotalSessions - attended - excused));
+      const totalMissed = hasManualOverride
+        ? Math.max(recordedAbsent, Math.max(0, studentTotalSessions - attended - excused))
+        : recordedAbsent;
       // Approved Excused leave does not penalize attendance %
       const studentCountable = Math.max(0, studentTotalSessions - excused);
       const studentRate =
