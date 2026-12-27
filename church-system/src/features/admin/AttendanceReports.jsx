@@ -165,29 +165,30 @@ const downloadCSV = (rows, filename = 'attendance-report.csv') => {
     'የትምህርት ዘመን',
     'ሴሚስተር',
   ];
-  const csvRows = [headers.join(',')];
+  const csvCell = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+  const csvRows = [headers.map(csvCell).join(',')];
   rows.forEach((r) => {
     const studentType = r.studentType || r.student?.studentType || 'regular';
     const shift = r.shift || r.student?.shift || (studentType === 'distance' ? '-' : 'weekend');
-    const noteText = (r.excuseReason || r.note || '').replace(/"/g, '""');
+    const noteText = r.excuseReason || r.note || '';
     const studentCustomId = r.student?.studentId || r.studentId || '—';
 
     csvRows.push(
       [
-        `"${studentCustomId}"`,
-        `"${r.studentName || r.student?.fullName || [r.student?.firstName, r.student?.middleName, r.student?.lastName].filter(Boolean).join(' ') || ''}"`,
-        `"${studentType === 'distance' ? 'የርቀት' : 'መደበኛ'}"`,
-        `"${isNightShiftValue(shift) ? 'የማታ' : studentType === 'distance' ? '-' : 'የቀን / ቅዳሜና እሁድ'}"`,
-        `"${formatGradeAmharic(r.grade || r.student?.grade || r.student?.batch)}"`,
-        `"${r.sessionId?.title || r.session || r.courseName || r.course?.name || 'አጠቃላይ'}"`,
-        `"${r.teacherName || r.teacher?.fullName || '—'}"`,
-        `"${formatEthiopianDate(r.date)}"`,
-        `"${r.checkInTime ? new Date(r.checkInTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '-'}"`,
-        `"${STATUS_BILINGUAL[r.status] || r.status || ''}"`,
-        `"${noteText}"`,
-        `"${r.academicYear || ''}"`,
-        `"${r.semester || ''}"`,
-      ].join(',')
+        studentCustomId,
+        r.studentName || r.student?.fullName || [r.student?.firstName, r.student?.middleName, r.student?.lastName].filter(Boolean).join(' ') || '',
+        studentType === 'distance' ? 'የርቀት' : 'መደበኛ',
+        isNightShiftValue(shift) ? 'የማታ' : studentType === 'distance' ? '-' : 'የቀን / ቅዳሜና እሁድ',
+        formatGradeAmharic(r.grade || r.student?.grade || r.student?.batch),
+        r.sessionId?.title || r.session || r.courseName || r.course?.name || 'አጠቃላይ',
+        r.teacherName || r.teacher?.fullName || '—',
+        formatEthiopianDate(r.date),
+        r.checkInTime ? new Date(r.checkInTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '-',
+        STATUS_BILINGUAL[r.status] || r.status || '',
+        noteText,
+        r.academicYear || '',
+        r.semester || '',
+      ].map(csvCell).join(',')
     );
   });
   // Add UTF-8 BOM so Excel opens Amharic characters properly
@@ -204,6 +205,7 @@ const EXCUSE_PRESETS = ['ህመም', 'ጉዞ', 'የቤተሰብ ጉዳይ', 'ፈ
 
 const downloadStudentSummaryCSV = (rows, filename = 'student-attendance-summary.csv') => {
   if (!rows.length) return;
+  const csvCell = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
   const headers = [
     'የተማሪ መለያ',
     'ተማሪ',
@@ -217,14 +219,14 @@ const downloadStudentSummaryCSV = (rows, filename = 'student-attendance-summary.
     'የመገኘት ምጣኔ (%)',
     'ደረጃ',
   ];
-  const csvRows = [headers.join(',')];
+  const csvRows = [headers.map(csvCell).join(',')];
   rows.forEach((s) => {
     const risk = s.rate >= 85 ? 'ጥሩ' : s.rate >= 75 ? 'መካከለኛ' : 'አሳሳቢ (<75%)';
     csvRows.push(
       [
-        `"${s.studentCustomId || '—'}"`,
-        `"${s.name}"`,
-        `"${formatGradeAmharic(s.grade)}"`,
+        csvCell(s.studentCustomId || '—'),
+        csvCell(s.name),
+        csvCell(formatGradeAmharic(s.grade)),
         s.total,
         s.present,
         s.late,
@@ -232,7 +234,7 @@ const downloadStudentSummaryCSV = (rows, filename = 'student-attendance-summary.
         s.absent,
         s.consecutiveAbsent,
         `${s.rate}%`,
-        `"${risk}"`,
+        csvCell(risk),
       ].join(',')
     );
   });
@@ -247,22 +249,23 @@ const downloadStudentSummaryCSV = (rows, filename = 'student-attendance-summary.
 
 const downloadMatrixCSV = (dates, rows, filename = 'attendance-matrix-sheet.csv') => {
   if (!rows.length || !dates.length) return;
+  const csvCell = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
   const statusCode = { Present: 'P', Late: 'L', Excused: 'E', Absent: 'A' };
   const headers = [
-    'የተማሪ መለያ',
-    'ተማሪ',
-    'ክፍል',
-    ...dates.map((d) => `"${formatEthiopianDate(d)} (${d})"`),
-    'የመገኘት ምጣኔ (%)',
+    csvCell('የተማሪ መለያ'),
+    csvCell('ተማሪ'),
+    csvCell('ክፍል'),
+    ...dates.map((d) => csvCell(`${formatEthiopianDate(d)} (${d})`)),
+    csvCell('የመገኘት ምጣኔ (%)'),
   ];
   const csvRows = [headers.join(',')];
   rows.forEach((r) => {
     csvRows.push(
       [
-        `"${r.studentCustomId || '—'}"`,
-        `"${r.name}"`,
-        `"${formatGradeAmharic(r.grade)}"`,
-        ...dates.map((d) => `"${statusCode[r.byDate[d]] || '-'}"`),
+        csvCell(r.studentCustomId || '—'),
+        csvCell(r.name),
+        csvCell(formatGradeAmharic(r.grade)),
+        ...dates.map((d) => csvCell(statusCode[r.byDate[d]] || '-')),
         `${r.rate}%`,
       ].join(',')
     );

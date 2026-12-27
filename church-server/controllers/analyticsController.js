@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const Attendance = require('../models/education/Attendance');
+const AttendanceSession = require('../models/education/AttendanceSession');
 const GradeRecord = require('../models/education/GradeRecord');
 const Student = require('../models/Student');
 const Course = require('../models/education/Course');
@@ -24,16 +25,34 @@ exports.getStudentAnalytics = async (req, res) => {
     }
 
     // Parallel fetch: attendance records & grade records (both lean)
-    const [attendances, gradeRecords] = await Promise.all([
+    const [rawAttendances, gradeRecords] = await Promise.all([
       Attendance.find({ student: student._id })
         .populate('course', 'name code')
-        .sort({ date: -1 })
+        .populate('sessionId', 'title grade sessionDate status')
+        .sort({ date: -1, updatedAt: -1 })
         .lean(),
       GradeRecord.find({ student: student._id })
         .populate('course', 'name code')
         .sort({ createdAt: -1 })
         .lean()
     ]);
+
+    // Filter out cancelled sessions & deduplicate per session/date (Present/Late/Excused overrides Absent)
+    const dedupeMap = new Map();
+    for (const a of rawAttendances) {
+      if (a.sessionId && a.sessionId.status === 'cancelled') continue;
+      const sessKey = a.sessionId?._id
+        ? a.sessionId._id.toString()
+        : (a.session || a.course?._id?.toString() || (a.date ? new Date(a.date).toISOString().slice(0, 10) : a._id.toString()));
+      const dateKey = a.sessionId?.sessionDate || (a.date ? new Date(a.date).toISOString().slice(0, 10) : '');
+      const key = `${sessKey}__${dateKey}`;
+      if (!dedupeMap.has(key)) {
+        dedupeMap.set(key, a);
+      } else if (dedupeMap.get(key).status === 'Absent' && a.status !== 'Absent') {
+        dedupeMap.set(key, a);
+      }
+    }
+    const attendances = Array.from(dedupeMap.values());
 
     const totalAttendanceCount = attendances.length;
     let presentCount = 0;
@@ -73,13 +92,16 @@ exports.getStudentAnalytics = async (req, res) => {
       }
     });
 
-    const overallAttendanceRate = totalAttendanceCount > 0
-      ? Number((((presentCount + lateCount) / totalAttendanceCount) * 100).toFixed(1))
+    // Approved Excused leave does not penalize attendance rate
+    const countableTotal = presentCount + lateCount + absentCount;
+    const overallAttendanceRate = countableTotal > 0
+      ? Number((((presentCount + lateCount) / countableTotal) * 100).toFixed(1))
       : 100;
 
     const courseBreakdown = Object.values(courseMap).map(c => {
-      const rate = c.total > 0 ? Number((((c.present + c.late) / c.total) * 100).toFixed(1)) : 100;
-      return { ...c, rate, isAtRisk: rate < 75 };
+      const cCountable = c.present + c.late + c.absent;
+      const rate = cCountable > 0 ? Number((((c.present + c.late) / cCountable) * 100).toFixed(1)) : 100;
+      return { ...c, rate, isAtRisk: cCountable > 0 && rate < 75 };
     });
 
     const totalScoreSum = gradeRecords.reduce((acc, g) => acc + (g.totalScore || 0), 0);
@@ -152,16 +174,37 @@ exports.getTeacherAnalytics = async (req, res) => {
     const attendanceQuery = isTeacher ? { course: { $in: courseIds } } : {};
     const gradeRecordQuery = isTeacher ? { course: { $in: courseIds } } : {};
 
-    const [attendances, gradeRecords] = await Promise.all([
+    const [rawAttendances, gradeRecords] = await Promise.all([
       Attendance.find(attendanceQuery)
         .populate('student', 'firstName middleName lastName studentId grade shift studentPhone')
         .populate('course', 'name grade shift')
+        .populate('sessionId', 'sessionDate status')
+        .sort({ date: -1, updatedAt: -1 })
         .lean(),
       GradeRecord.find(gradeRecordQuery)
         .populate('student', 'firstName middleName lastName studentId grade shift studentPhone')
         .populate('course', 'name')
         .lean()
     ]);
+
+    // Filter out cancelled sessions & deduplicate per (student, session/date)
+    const dedupeMap = new Map();
+    for (const a of rawAttendances) {
+      if (a.sessionId && a.sessionId.status === 'cancelled') continue;
+      if (!a.student) continue;
+      const sId = a.student._id.toString();
+      const sessKey = a.sessionId?._id
+        ? a.sessionId._id.toString()
+        : (a.session || a.course?._id?.toString() || 'general');
+      const dateKey = a.sessionId?.sessionDate || (a.date ? new Date(a.date).toISOString().slice(0, 10) : '');
+      const key = a.sessionId?._id ? `${sId}__${sessKey}` : `${sId}__${sessKey}__${dateKey}`;
+      if (!dedupeMap.has(key)) {
+        dedupeMap.set(key, a);
+      } else if (dedupeMap.get(key).status === 'Absent' && a.status !== 'Absent') {
+        dedupeMap.set(key, a);
+      }
+    }
+    const attendances = Array.from(dedupeMap.values());
 
     // Aggregate by student
     const studentStatsMap = {};
@@ -180,6 +223,7 @@ exports.getTeacherAnalytics = async (req, res) => {
           total: 0,
           present: 0,
           late: 0,
+          excused: 0,
           absent: 0,
           scores: [],
         };
@@ -187,6 +231,7 @@ exports.getTeacherAnalytics = async (req, res) => {
       studentStatsMap[sId].total += 1;
       if (a.status === 'Present') studentStatsMap[sId].present += 1;
       if (a.status === 'Late') studentStatsMap[sId].late += 1;
+      if (a.status === 'Excused') studentStatsMap[sId].excused += 1;
       if (a.status === 'Absent') studentStatsMap[sId].absent += 1;
     });
 
@@ -199,12 +244,13 @@ exports.getTeacherAnalytics = async (req, res) => {
     });
 
     const allStudentsList = Object.values(studentStatsMap).map(s => {
-      const attendanceRate = s.total > 0 ? Number((((s.present + s.late) / s.total) * 100).toFixed(1)) : 100;
+      const countable = s.present + s.late + s.absent;
+      const attendanceRate = countable > 0 ? Number((((s.present + s.late) / countable) * 100).toFixed(1)) : 100;
       const avgScore = s.scores.length > 0
         ? Number((s.scores.reduce((a, b) => a + b, 0) / s.scores.length).toFixed(1))
         : 0;
 
-      const isAtRisk = attendanceRate < 75 || (s.scores.length > 0 && avgScore < 50);
+      const isAtRisk = (countable > 0 && attendanceRate < 75) || (s.scores.length > 0 && avgScore < 50);
       return {
         ...s,
         attendanceRate,
@@ -220,7 +266,9 @@ exports.getTeacherAnalytics = async (req, res) => {
       const courseAtt = attendances.filter(a => a.course?._id?.toString() === c._id.toString());
       const totalAtt = courseAtt.length;
       const presentCount = courseAtt.filter(a => a.status === 'Present' || a.status === 'Late').length;
-      const rate = totalAtt > 0 ? Number(((presentCount / totalAtt) * 100).toFixed(1)) : 0;
+      const absentCount = courseAtt.filter(a => a.status === 'Absent').length;
+      const countable = presentCount + absentCount;
+      const rate = countable > 0 ? Number(((presentCount / countable) * 100).toFixed(1)) : (totalAtt > 0 ? 100 : 0);
 
       return {
         courseId: c._id,
@@ -264,11 +312,19 @@ exports.getTeacherAnalytics = async (req, res) => {
  */
 exports.getAdminAnalytics = async (req, res) => {
   try {
+    // Exclude any records linked to cancelled sessions
+    const cancelledSessions = await AttendanceSession.find({ status: 'cancelled' }).select('_id').lean();
+    const cancelledSessionIds = cancelledSessions.map((s) => s._id);
+    const activeMatch = cancelledSessionIds.length > 0
+      ? { sessionId: { $nin: cancelledSessionIds } }
+      : {};
+
     // Parallel execute all analytics count and aggregation pipelines
     const [totalStudentsCount, totalAttendancesCount, shiftAggregation, gradeAggregation, lowAttendanceAgg] = await Promise.all([
       Student.countDocuments({}),
-      Attendance.countDocuments({}),
+      Attendance.countDocuments(activeMatch),
       Attendance.aggregate([
+        { $match: activeMatch },
         {
           $group: {
             _id: { $toLower: { $ifNull: ['$shift', 'weekend'] } },
@@ -287,6 +343,7 @@ exports.getAdminAnalytics = async (req, res) => {
         }
       ]),
       Attendance.aggregate([
+        { $match: activeMatch },
         {
           $group: {
             _id: '$grade',
@@ -295,26 +352,42 @@ exports.getAdminAnalytics = async (req, res) => {
               $sum: {
                 $cond: [{ $in: ['$status', ['Present', 'Late']] }, 1, 0]
               }
+            },
+            absent: {
+              $sum: {
+                $cond: [{ $eq: ['$status', 'Absent'] }, 1, 0]
+              }
             }
           }
         },
         { $sort: { _id: 1 } }
       ]),
       Attendance.aggregate([
+        { $match: activeMatch },
         {
           $group: {
             _id: '$student',
-            total: { $sum: 1 },
             present: {
               $sum: {
                 $cond: [{ $in: ['$status', ['Present', 'Late']] }, 1, 0]
+              }
+            },
+            absent: {
+              $sum: {
+                $cond: [{ $eq: ['$status', 'Absent'] }, 1, 0]
               }
             }
           }
         },
         {
+          $addFields: {
+            countable: { $add: ['$present', '$absent'] }
+          }
+        },
+        { $match: { countable: { $gt: 0 } } },
+        {
           $project: {
-            rate: { $multiply: [{ $divide: ['$present', '$total'] }, 100] }
+            rate: { $multiply: [{ $divide: ['$present', '$countable'] }, 100] }
           }
         },
         { $match: { rate: { $lt: 75 } } }
@@ -327,29 +400,40 @@ exports.getAdminAnalytics = async (req, res) => {
     };
 
     shiftAggregation.forEach(s => {
-      const key = s._id === 'night' ? 'night' : 'weekend';
+      const key = /night|ማታ/i.test(String(s._id || '')) ? 'night' : 'weekend';
       shiftBreakdown[key].total += s.total;
       shiftBreakdown[key].present += s.present;
       shiftBreakdown[key].absent += s.absent;
     });
 
-    if (shiftBreakdown.weekend.total > 0) {
-      shiftBreakdown.weekend.rate = Number(((shiftBreakdown.weekend.present / shiftBreakdown.weekend.total) * 100).toFixed(1));
-    }
-    if (shiftBreakdown.night.total > 0) {
-      shiftBreakdown.night.rate = Number(((shiftBreakdown.night.present / shiftBreakdown.night.total) * 100).toFixed(1));
+    const weekendCountable = shiftBreakdown.weekend.present + shiftBreakdown.weekend.absent;
+    if (weekendCountable > 0) {
+      shiftBreakdown.weekend.rate = Number(((shiftBreakdown.weekend.present / weekendCountable) * 100).toFixed(1));
+    } else if (shiftBreakdown.weekend.total > 0) {
+      shiftBreakdown.weekend.rate = 100;
     }
 
-    const gradeBreakdown = gradeAggregation.map(g => ({
-      grade: g._id || 'ያልተገለጸ',
-      totalLogs: g.total,
-      presentLogs: g.present,
-      rate: g.total > 0 ? Number(((g.present / g.total) * 100).toFixed(1)) : 0,
-    }));
+    const nightCountable = shiftBreakdown.night.present + shiftBreakdown.night.absent;
+    if (nightCountable > 0) {
+      shiftBreakdown.night.rate = Number(((shiftBreakdown.night.present / nightCountable) * 100).toFixed(1));
+    } else if (shiftBreakdown.night.total > 0) {
+      shiftBreakdown.night.rate = 100;
+    }
+
+    const gradeBreakdown = gradeAggregation.map(g => {
+      const gCountable = g.present + g.absent;
+      return {
+        grade: g._id || 'ያልተገለጸ',
+        totalLogs: g.total,
+        presentLogs: g.present,
+        rate: gCountable > 0 ? Number(((g.present / gCountable) * 100).toFixed(1)) : (g.total > 0 ? 100 : 0),
+      };
+    });
 
     const totalPresentLogs = (shiftBreakdown.weekend.present + shiftBreakdown.night.present);
-    const overallSchoolRate = totalAttendancesCount > 0
-      ? Number(((totalPresentLogs / totalAttendancesCount) * 100).toFixed(1))
+    const totalCountableLogs = weekendCountable + nightCountable;
+    const overallSchoolRate = totalCountableLogs > 0
+      ? Number(((totalPresentLogs / totalCountableLogs) * 100).toFixed(1))
       : 100;
 
     const atRiskCount = lowAttendanceAgg.length;
