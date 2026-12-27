@@ -1,11 +1,10 @@
 'use client';
 
 // src/features/student/StudentTakeExam.jsx
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import {
   CheckCircle2,
-  XCircle,
   ArrowLeft,
   ArrowRight,
   Clock,
@@ -15,14 +14,42 @@ import {
   Square,
   Loader2,
   Award,
+  Flag,
+  Play,
+  HelpCircle,
+  ShieldCheck,
+  Sparkles,
+  RotateCcw,
+  Printer,
+  ChevronDown,
+  ChevronUp,
+  Save,
+  Eraser,
+  Grid,
+  Timer,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { apiFetch } from '../../api/apiClient';
 import { Card, Badge } from '../../components/ui';
+import {
+  getQuizTypeLabel,
+  formatDurationAm,
+  getPerformanceTier,
+  getSavedExamDraft,
+  saveExamDraft,
+  clearExamDraft,
+  ScoreRing,
+  AnswerReviewList,
+} from './examUiHelpers';
 
 const formatCountdown = (seconds) => {
-  const s = Math.max(0, seconds);
-  const mins = Math.floor(s / 60);
+  const s = Math.max(0, Math.floor(seconds));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
   const secs = s % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 };
 
@@ -32,43 +59,159 @@ const StudentTakeExam = () => {
 
   const [quiz, setQuiz] = useState(null);
   const [questions, setQuestions] = useState([]);
+  const [attemptMeta, setAttemptMeta] = useState({ attemptsUsed: 0, maxAttempts: 1 });
+
+  // Exam runner state
+  const [hasStarted, setHasStarted] = useState(false);
+  const [hasRestoredDraft, setHasRestoredDraft] = useState(false);
   const [answers, setAnswers] = useState({});
+  const [flagged, setFlagged] = useState({}); // { [questionId]: true }
   const [currentIndex, setCurrentIndex] = useState(0);
   const [viewMode, setViewMode] = useState('single'); // 'single' | 'all'
+  const [showNavGrid, setShowNavGrid] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
+  const [lastSavedText, setLastSavedText] = useState('');
 
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [resultData, setResultData] = useState(null);
 
-  // Timer state
+  // Timer state (only ticks after student clicks Start!)
   const [secondsLeft, setSecondsLeft] = useState(null);
+  const secondsLeftRef = useRef(null);
   const startedAtRef = useRef(Date.now());
   const autoSubmittedRef = useRef(false);
+  const twoMinWarnedRef = useRef(false);
 
   useEffect(() => {
-    const loadQuiz = async () => {
-      try {
-        const res = await apiFetch(`/api/quizzes/${quizId}/take`);
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          throw new Error(data.message || 'ፈተናውን መጫን አልተቻለም');
-        }
-        setQuiz(data.quiz);
-        setQuestions(Array.isArray(data.questions) ? data.questions : []);
-        startedAtRef.current = Date.now();
-        if (data.quiz?.duration > 0) {
-          setSecondsLeft(Math.round(data.quiz.duration * 60));
-        }
-      } catch (err) {
-        setError(err.message || 'ፈተናውን መጫን አልተቻለም');
-      } finally {
-        setLoading(false);
+    secondsLeftRef.current = secondsLeft;
+  }, [secondsLeft]);
+
+  const loadQuiz = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    setResultData(null);
+    autoSubmittedRef.current = false;
+    twoMinWarnedRef.current = false;
+
+    try {
+      const res = await apiFetch(`/api/quizzes/${quizId}/take`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || 'ፈተናውን መጫን አልተቻለም');
       }
-    };
-    loadQuiz();
+      const qList = Array.isArray(data.questions) ? data.questions : [];
+      setQuiz(data.quiz);
+      setQuestions(qList);
+      setAttemptMeta({
+        attemptsUsed: Number(data.attemptsUsed) || 0,
+        maxAttempts: Math.max(1, Number(data.maxAttempts) || 1),
+      });
+
+      // Check for saved local draft so students never lose progress on refresh
+      const draft = getSavedExamDraft(quizId);
+      const validIds = new Set(qList.map((q) => String(q._id)));
+
+      if (draft && draft.started) {
+        const restoredAnswers = {};
+        for (const [k, v] of Object.entries(draft.answers || {})) {
+          if (validIds.has(String(k))) restoredAnswers[k] = v;
+        }
+        const restoredFlags = {};
+        for (const [k, v] of Object.entries(draft.flagged || {})) {
+          if (validIds.has(String(k)) && v) restoredFlags[k] = true;
+        }
+        setAnswers(restoredAnswers);
+        setFlagged(restoredFlags);
+        setCurrentIndex(
+          Math.min(Math.max(0, Number(draft.currentIndex) || 0), Math.max(0, qList.length - 1))
+        );
+        setHasRestoredDraft(true);
+        setHasStarted(true);
+        startedAtRef.current = draft.startedAt || Date.now();
+        if (data.quiz?.duration > 0) {
+          const fallbackSec = Math.round(data.quiz.duration * 60);
+          const restoredSec =
+            typeof draft.secondsLeft === 'number' && draft.secondsLeft > 0
+              ? Math.min(fallbackSec, draft.secondsLeft)
+              : fallbackSec;
+          setSecondsLeft(restoredSec);
+        } else {
+          setSecondsLeft(null);
+        }
+      } else {
+        setAnswers({});
+        setFlagged({});
+        setCurrentIndex(0);
+        setHasRestoredDraft(false);
+        setHasStarted(false);
+        setSecondsLeft(data.quiz?.duration > 0 ? Math.round(data.quiz.duration * 60) : null);
+      }
+    } catch (err) {
+      setError(err.message || 'ፈተናውን መጫን አልተቻለም');
+    } finally {
+      setLoading(false);
+    }
   }, [quizId]);
+
+  useEffect(() => {
+    loadQuiz();
+  }, [loadQuiz]);
+
+  const handleStartExam = () => {
+    startedAtRef.current = Date.now();
+    setHasStarted(true);
+    saveExamDraft(quizId, {
+      started: true,
+      startedAt: startedAtRef.current,
+      answers,
+      flagged,
+      currentIndex: 0,
+      secondsLeft,
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  // Auto-save draft whenever answers, flags, or position change (and periodically while timed)
+  useEffect(() => {
+    if (!hasStarted || resultData || loading || !quiz) return;
+    saveExamDraft(quizId, {
+      started: true,
+      startedAt: startedAtRef.current,
+      answers,
+      flagged,
+      currentIndex,
+      secondsLeft: secondsLeftRef.current,
+    });
+    setLastSavedText('ተቀምጧል');
+  }, [answers, flagged, currentIndex, hasStarted, resultData, loading, quiz, quizId]);
+
+  useEffect(() => {
+    if (!hasStarted || resultData || loading || !quiz || secondsLeft === null) return undefined;
+    if (secondsLeft % 10 === 0) {
+      saveExamDraft(quizId, {
+        started: true,
+        startedAt: startedAtRef.current,
+        answers,
+        flagged,
+        currentIndex,
+        secondsLeft,
+      });
+    }
+    return undefined;
+  }, [secondsLeft, hasStarted, resultData, loading, quiz, quizId, answers, flagged, currentIndex]);
+
+  // Warn before accidentally closing/refreshing tab while taking exam
+  useEffect(() => {
+    if (!hasStarted || resultData) return undefined;
+    const onBeforeUnload = (e) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [hasStarted, resultData]);
 
   const handleSubmit = useCallback(async () => {
     if (submitting || resultData) return;
@@ -79,7 +222,7 @@ const StudentTakeExam = () => {
       questionId: q._id,
       selectedAnswer: answers[q._id] || '',
     }));
-    const timeSpentSeconds = Math.round((Date.now() - startedAtRef.current) / 1000);
+    const timeSpentSeconds = Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000));
 
     try {
       const res = await apiFetch(`/api/quizzes/${quizId}/submit`, {
@@ -88,325 +231,565 @@ const StudentTakeExam = () => {
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
+        clearExamDraft(quizId);
         setResultData(data);
         window.scrollTo({ top: 0, behavior: 'smooth' });
+
+        // Celebrate passing scores with subtle confetti!
+        if (data.passed) {
+          import('canvas-confetti')
+            .then((mod) => {
+              const confetti = mod.default || mod;
+              confetti({
+                particleCount: 70,
+                spread: 65,
+                origin: { y: 0.6 },
+                colors: ['#1657b8', '#10b981', '#f59e0b', '#38bdf8'],
+              });
+            })
+            .catch(() => {});
+        }
       } else {
-        setError(data.message || 'ፈተናውን ማስገባት አልተሳካም');
+        toast.error(data.message || 'ፈተናውን ማስገባት አልተሳካም');
       }
     } catch {
-      setError('የግንኙነት ስህተት ተከስቷል — እባክዎ እንደገና ይሞክሩ');
+      toast.error('የግንኙነት ስህተት ተከስቷል — መልሶችዎ ተቀምጠዋል፣ እንደገና ይሞክሩ');
     } finally {
       setSubmitting(false);
     }
   }, [submitting, resultData, questions, answers, quizId]);
 
-  // Live countdown timer (auto-submits gracefully at 0)
+  // Live countdown timer (only runs after Start!)
   useEffect(() => {
-    if (secondsLeft === null || resultData || loading) return undefined;
+    if (!hasStarted || secondsLeft === null || resultData || loading) return undefined;
+
+    if (secondsLeft <= 120 && secondsLeft > 0 && !twoMinWarnedRef.current) {
+      twoMinWarnedRef.current = true;
+      toast.warning('⏰ 2 ደቂቃ ብቻ ቀርቷል! መልሶችዎን ይጨርሱ።');
+    }
+
     if (secondsLeft <= 0) {
       if (!autoSubmittedRef.current) {
         autoSubmittedRef.current = true;
+        toast.info('⏰ ሰዓቱ ስላለቀ ፈተናው በራስ-ሰር እየገባ ነው...');
         handleSubmit();
       }
       return undefined;
     }
+
     const timer = setInterval(() => {
       setSecondsLeft((prev) => (prev !== null ? Math.max(0, prev - 1) : null));
     }, 1000);
     return () => clearInterval(timer);
-  }, [secondsLeft, resultData, loading, handleSubmit]);
+  }, [hasStarted, secondsLeft, resultData, loading, handleSubmit]);
 
-  const handleAnswerChange = (questionId, value) => {
+  const handleAnswerChange = useCallback((questionId, value) => {
     setAnswers((prev) => ({ ...prev, [questionId]: value }));
+  }, []);
+
+  const toggleFlag = useCallback((questionId) => {
+    setFlagged((prev) => ({ ...prev, [questionId]: !prev[questionId] }));
+  }, []);
+
+  // Desktop keyboard shortcuts (ArrowLeft / ArrowRight, 1-4 / A-D, F to flag)
+  useEffect(() => {
+    if (!hasStarted || resultData || showConfirm || viewMode !== 'single') return undefined;
+    const activeQ = questions[currentIndex];
+    if (!activeQ) return undefined;
+
+    const onKeyDown = (e) => {
+      const tag = (e.target?.tagName || '').toLowerCase();
+      if (tag === 'textarea' || tag === 'input' || tag === 'select') return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setCurrentIndex((i) => Math.min(questions.length - 1, i + 1));
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setCurrentIndex((i) => Math.max(0, i - 1));
+      } else if (e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        toggleFlag(activeQ._id);
+      } else if (activeQ.type === 'Multiple Choice' && Array.isArray(activeQ.options)) {
+        const num = parseInt(e.key, 10);
+        const letterIdx = ['a', 'b', 'c', 'd', 'e', 'f'].indexOf(e.key.toLowerCase());
+        const idx = !Number.isNaN(num) && num >= 1 ? num - 1 : letterIdx;
+        if (idx >= 0 && idx < activeQ.options.length) {
+          e.preventDefault();
+          handleAnswerChange(activeQ._id, activeQ.options[idx]);
+        }
+      } else if (activeQ.type === 'True/False') {
+        if (e.key === '1' || e.key.toLowerCase() === 't') {
+          e.preventDefault();
+          handleAnswerChange(activeQ._id, 'True');
+        } else if (e.key === '2') {
+          e.preventDefault();
+          handleAnswerChange(activeQ._id, 'False');
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [hasStarted, resultData, showConfirm, viewMode, questions, currentIndex, handleAnswerChange, toggleFlag]);
+
+  const summaryStats = useMemo(() => {
+    const totalPoints = questions.reduce((sum, q) => sum + (Number(q.points) > 0 ? Number(q.points) : 1), 0);
+    const unansweredIndices = [];
+    const flaggedIndices = [];
+    questions.forEach((q, idx) => {
+      if (String(answers[q._id] || '').trim().length === 0) unansweredIndices.push(idx);
+      if (flagged[q._id]) flaggedIndices.push(idx);
+    });
+    const answeredCount = questions.length - unansweredIndices.length;
+    const progressPct = questions.length > 0 ? Math.round((answeredCount / questions.length) * 100) : 0;
+    return {
+      totalPoints,
+      answeredCount,
+      unansweredCount: unansweredIndices.length,
+      flaggedCount: flaggedIndices.length,
+      unansweredIndices,
+      flaggedIndices,
+      progressPct,
+    };
+  }, [questions, answers, flagged]);
+
+  const jumpToQuestion = (idx) => {
+    setViewMode('single');
+    setCurrentIndex(idx);
+    setShowConfirm(false);
+    setShowNavGrid(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const answeredCount = questions.filter((q) => String(answers[q._id] || '').trim().length > 0).length;
-  const progressPct = questions.length > 0 ? Math.round((answeredCount / questions.length) * 100) : 0;
-
+  /* ==================== LOADING STATE ==================== */
   if (loading) {
     return (
-      <div className="py-20 text-center text-slate-400">
-        <div className="w-8 h-8 border-4 border-[#1657b8] border-t-transparent rounded-full animate-spin mx-auto mb-3" />
-        <p className="text-sm font-semibold">ፈተናው በመዘጋጀት ላይ ነው...</p>
+      <div className="max-w-3xl mx-auto py-16 text-center space-y-3">
+        <div className="w-10 h-10 border-4 border-[#1657b8] border-t-transparent rounded-full animate-spin mx-auto" />
+        <p className="text-sm font-bold text-slate-500 dark:text-slate-400">
+          ፈተናው በመዘጋጀት ላይ ነው...
+        </p>
       </div>
     );
   }
 
+  /* ==================== ERROR STATE ==================== */
   if (error) {
     return (
       <div className="max-w-md mx-auto py-14 px-4">
         <Card variant="default" padding="lg" className="text-center space-y-4">
-          <div className="w-12 h-12 rounded-2xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 flex items-center justify-center mx-auto">
-            <AlertTriangle className="w-6 h-6" />
+          <div className="w-14 h-14 rounded-2xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 flex items-center justify-center mx-auto">
+            <AlertTriangle className="w-7 h-7" />
           </div>
-          <p className="text-sm font-bold text-slate-800 dark:text-white">{error}</p>
+          <div className="space-y-1">
+            <h2 className="text-base font-black text-slate-900 dark:text-white">
+              ፈተናውን መክፈት አልተቻለም
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">{error}</p>
+          </div>
           <button
             type="button"
             onClick={() => navigate('/dashboard/exams')}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1657b8] text-white text-xs font-bold hover:bg-[#124796] cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#1657b8] text-white text-xs font-black hover:bg-[#124796] cursor-pointer"
           >
-            <ArrowLeft className="w-3.5 h-3.5" /> ወደ ፈተናዎች ተመለስ
+            <ArrowLeft className="w-4 h-4" /> ወደ ፈተናዎች ተመለስ
           </button>
         </Card>
       </div>
     );
   }
 
-  /* ==================== SUBMITTED RESULT & REVIEW SCREEN ==================== */
+  /* ==================== PHASE 3: RESULT & REVIEW SCREEN ==================== */
   if (resultData) {
     const passed = Boolean(resultData.passed);
+    const tier = getPerformanceTier(resultData.percentage, passed);
+
     return (
-      <div className="max-w-3xl mx-auto py-4 space-y-6 font-sans">
+      <div className="max-w-3xl mx-auto py-2 space-y-6 font-sans">
         <Card
           variant="default"
-          padding="lg"
-          className={`text-center space-y-5 border-2 ${
-            passed
-              ? 'border-emerald-200 dark:border-emerald-800'
-              : 'border-amber-200 dark:border-amber-800'
-          }`}
+          padding="none"
+          className="overflow-hidden border-2 border-slate-200/80 dark:border-slate-700 shadow-lg"
         >
+          {/* Top Gradient Banner */}
           <div
-            className={`w-20 h-20 rounded-full flex items-center justify-center mx-auto shadow-inner ${
+            className={`px-6 py-6 text-white text-center space-y-1 ${
               passed
-                ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
-                : 'bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400'
+                ? 'bg-gradient-to-r from-[#0c2756] via-[#1657b8] to-emerald-600'
+                : 'bg-gradient-to-r from-[#0c2756] via-[#1657b8] to-amber-600'
             }`}
           >
-            {passed ? <Award className="w-10 h-10" /> : <CheckCircle2 className="w-10 h-10" />}
-          </div>
-
-          <div className="space-y-1">
-            <h2 className="text-2xl font-black text-slate-900 dark:text-white">
-              {passed
-                ? '🎉 እንኳን ደስ አለዎት! ፈተናውን አልፈዋል!'
-                : '✅ ፈተናው በተሳካ ሁኔታ ተልኳል!'}
-            </h2>
-            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-              {passed
-                ? 'እግዚአብሔር ጥበብንና ማስተዋልን ይጨምርልዎ! በርትተው ይቀጥሉ።'
-                : 'ጥሩ ጥረት ነው! ከዚህ በታች መልሶችዎን በማየት ለቀጣዩ የበለጠ ይዘጋጁ።'}
+            <p className="text-xs font-bold uppercase tracking-wider text-white/80">
+              {resultData.quizTitle || quiz?.title}
             </p>
+            <h2 className="text-2xl sm:text-3xl font-black">
+              {tier.medal} {tier.label}
+            </h2>
+            <p className="text-xs sm:text-sm text-white/90 max-w-lg mx-auto">{tier.sub}</p>
           </div>
 
-          <div className="grid grid-cols-3 gap-3 max-w-md mx-auto">
-            <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800">
-              <p className="text-[11px] font-bold text-slate-500">ውጤት</p>
-              <p className="text-xl font-black text-slate-900 dark:text-white mt-0.5">
-                {resultData.totalScore}/{resultData.maxPossibleScore}
-              </p>
-            </div>
-            <div
-              className={`p-3 rounded-2xl ${
-                passed
-                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400'
-                  : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400'
-              }`}
-            >
-              <p className="text-[11px] font-bold opacity-80">መቶኛ</p>
-              <p className="text-xl font-black mt-0.5">{resultData.percentage}%</p>
-            </div>
-            <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800">
-              <p className="text-[11px] font-bold text-slate-500">ማለፊያ</p>
-              <p className="text-xl font-black text-slate-900 dark:text-white mt-0.5">
-                {resultData.passingMark ?? 50}%
-              </p>
-            </div>
-          </div>
+          {/* Score Ring + Key Metrics */}
+          <div className="p-6 space-y-6">
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-6">
+              <ScoreRing percentage={resultData.percentage} passed={passed} size={124} />
 
-          {resultData.needsManualGrading && (
-            <div className="inline-block px-4 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs font-semibold">
-              ℹ️ የአጭር መልስ ጥያቄዎች በመምህር ከታረሙ በኋላ ጠቅላላ ውጤትዎ ይሻሻላል።
+              <div className="grid grid-cols-2 gap-3 w-full sm:w-auto sm:min-w-[280px]">
+                <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-100 dark:border-slate-800 text-center">
+                  <p className="text-[11px] font-bold text-slate-500">ያገኙት ነጥብ</p>
+                  <p className="text-xl font-black text-slate-900 dark:text-white mt-0.5">
+                    {resultData.totalScore} / {resultData.maxPossibleScore}
+                  </p>
+                </div>
+                <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-100 dark:border-slate-800 text-center">
+                  <p className="text-[11px] font-bold text-slate-500">ማለፊያ ነጥብ</p>
+                  <p className="text-xl font-black text-slate-900 dark:text-white mt-0.5">
+                    {resultData.passingMark ?? 50}%
+                  </p>
+                </div>
+                <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-100 dark:border-slate-800 text-center">
+                  <p className="text-[11px] font-bold text-slate-500">የፈጀው ጊዜ</p>
+                  <p className="text-sm font-black text-slate-900 dark:text-white mt-1 inline-flex items-center gap-1">
+                    <Timer className="w-3.5 h-3.5 text-[#1657b8]" />
+                    {formatDurationAm(resultData.timeSpentSeconds)}
+                  </p>
+                </div>
+                <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-100 dark:border-slate-800 text-center">
+                  <p className="text-[11px] font-bold text-slate-500">ሙከራ</p>
+                  <p className="text-sm font-black text-slate-900 dark:text-white mt-1">
+                    #{resultData.attemptNumber || 1} ከ {resultData.maxAttempts || attemptMeta.maxAttempts}
+                  </p>
+                </div>
+              </div>
             </div>
-          )}
 
-          <div className="pt-1">
-            <button
-              type="button"
-              onClick={() => navigate('/dashboard/exams')}
-              className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#1657b8] hover:bg-[#124796] text-white text-sm font-bold shadow-sm cursor-pointer"
-            >
-              <ArrowLeft className="w-4 h-4" /> ወደ ፈተናዎች ዝርዝር ተመለስ
-            </button>
+            {resultData.needsManualGrading && (
+              <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs font-bold text-center">
+                ℹ️ የአጭር መልስ ጥያቄዎች በመምህር ከታረሙ በኋላ ጠቅላላ ውጤትዎ በራስ-ሰር ይታደሳል።
+              </div>
+            )}
+
+            {/* Action Buttons */}
+            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => navigate('/dashboard/exams')}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#1657b8] hover:bg-[#124796] text-white text-xs sm:text-sm font-black shadow-sm cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" /> ወደ ፈተናዎች ዝርዝር
+              </button>
+
+              {resultData.canRetake && (
+                <button
+                  type="button"
+                  onClick={() => loadQuiz()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-black shadow-sm cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" /> እንደገና ውሰድ ({resultData.remainingAttempts} ቀርቷል)
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-bold cursor-pointer"
+              >
+                <Printer className="w-4 h-4" /> ውጤት አትም
+              </button>
+            </div>
           </div>
         </Card>
 
-        {/* Answer Review */}
-        {Array.isArray(resultData.review) && resultData.review.length > 0 && (
-          <Card variant="default" padding="lg" className="space-y-4">
-            <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
-              📋 የመልሶች ግምገማ (Answer Review)
-            </h3>
-            <div className="space-y-3">
-              {resultData.review.map((item, idx) => (
-                <div
-                  key={item.questionId || idx}
-                  className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-2"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <p className="font-bold text-sm text-slate-900 dark:text-white">
-                      {idx + 1}. {item.text}
-                    </p>
-                    <span
-                      className={`inline-flex items-center gap-1 text-xs font-bold shrink-0 ${
-                        item.isCorrect
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-rose-600 dark:text-rose-400'
-                      }`}
-                    >
-                      {item.isCorrect ? (
-                        <CheckCircle2 className="w-4 h-4" />
-                      ) : (
-                        <XCircle className="w-4 h-4" />
-                      )}
-                      {item.pointsEarned}/{item.points}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-300">
-                    የሰጡት መልስ:{' '}
-                    <span
-                      className={`font-bold ${
-                        item.isCorrect
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : 'text-rose-600 dark:text-rose-400'
-                      }`}
-                    >
-                      {item.selectedAnswer === 'True'
-                        ? 'እውነት'
-                        : item.selectedAnswer === 'False'
-                        ? 'ሐሰት'
-                        : item.selectedAnswer || '(አልተመለሰም)'}
-                    </span>
-                  </p>
-                  {!item.isCorrect && item.correctAnswer && (
-                    <p className="text-xs text-slate-600 dark:text-slate-300">
-                      ትክክለኛ መልስ:{' '}
-                      <span className="font-bold text-emerald-700 dark:text-emerald-400">
-                        {item.correctAnswer === 'True'
-                          ? 'እውነት'
-                          : item.correctAnswer === 'False'
-                          ? 'ሐሰት'
-                          : item.correctAnswer}
-                      </span>
-                    </p>
-                  )}
-                  {item.explanation && (
-                    <p className="text-[11px] text-blue-700 dark:text-blue-300 bg-blue-50/70 dark:bg-blue-950/40 px-3 py-2 rounded-lg">
-                      💡 {item.explanation}
-                    </p>
-                  )}
-                </div>
-              ))}
-            </div>
-          </Card>
-        )}
+        {/* Option-Aware Filterable Answer Review */}
+        <Card variant="default" padding="lg">
+          <AnswerReviewList
+            review={resultData.review || []}
+            showAnswersAfterSubmit={resultData.showAnswersAfterSubmit !== false}
+          />
+        </Card>
       </div>
     );
   }
 
-  /* ==================== ACTIVE EXAM RUNNER ==================== */
-  const renderQuestionCard = (q, idx) => (
-    <Card key={q._id} variant="default" padding="lg" className="space-y-5">
-      <div className="flex items-start justify-between gap-3">
-        <div className="space-y-1">
-          <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#1657b8] dark:text-blue-400">
-            ጥያቄ {idx + 1} ከ {questions.length}
-          </span>
-          <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white leading-snug">
-            {q.text}
-          </h3>
-        </div>
-        <Badge variant="neutral" size="xs">
-          {q.points || 1} ነጥብ
-        </Badge>
-      </div>
+  /* ==================== PHASE 1: CALM PRE-START BRIEFING SCREEN ==================== */
+  if (!hasStarted && quiz) {
+    return (
+      <div className="max-w-2xl mx-auto py-2 space-y-5 font-sans">
+        <Link
+          to="/dashboard/exams"
+          className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-[#1657b8] dark:text-slate-400 dark:hover:text-blue-400 transition-colors"
+        >
+          <ArrowLeft className="w-4 h-4" /> ወደ ፈተናዎች ዝርዝር ተመለስ
+        </Link>
 
-      {/* Multiple Choice */}
-      {q.type === 'Multiple Choice' && (
-        <div className="space-y-2.5">
-          {(q.options || []).map((opt, optIdx) => {
-            const letter = String.fromCharCode(65 + optIdx);
-            const selected = answers[q._id] === opt;
-            return (
-              <button
-                key={`${q._id}-${optIdx}`}
-                type="button"
-                onClick={() => handleAnswerChange(q._id, opt)}
-                className={`w-full text-left flex items-center gap-3.5 p-3.5 rounded-xl border-2 transition-all cursor-pointer ${
-                  selected
-                    ? 'border-[#1657b8] bg-blue-50/80 dark:bg-blue-950/50 text-slate-900 dark:text-white shadow-xs'
-                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-[#1657b8]/50 hover:bg-slate-50 dark:hover:bg-slate-800/70'
-                }`}
+        <Card variant="default" padding="none" className="overflow-hidden shadow-lg border border-slate-200 dark:border-slate-700">
+          {/* Header */}
+          <div className="p-6 sm:p-7 bg-gradient-to-br from-[#0c2756] via-[#13428c] to-[#1657b8] text-white space-y-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-3 py-1 rounded-full bg-white/15 text-[11px] font-bold text-amber-200">
+                {getQuizTypeLabel(quiz.quizType)}
+              </span>
+              {quiz.course?.name && (
+                <span className="px-3 py-1 rounded-full bg-white/15 text-[11px] font-bold text-blue-100">
+                  📘 {quiz.course.name}
+                </span>
+              )}
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-black leading-tight">{quiz.title}</h1>
+            {quiz.description && (
+              <p className="text-xs sm:text-sm text-blue-100/90 leading-relaxed">
+                {quiz.description}
+              </p>
+            )}
+          </div>
+
+          <div className="p-6 space-y-6">
+            {/* 4 Clean Info Tiles */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-100 dark:border-slate-800 text-center">
+                <HelpCircle className="w-5 h-5 text-[#1657b8] mx-auto mb-1" />
+                <p className="text-[11px] font-bold text-slate-400">ጥያቄዎች</p>
+                <p className="text-lg font-black text-slate-900 dark:text-white">{questions.length}</p>
+              </div>
+              <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-100 dark:border-slate-800 text-center">
+                <Sparkles className="w-5 h-5 text-amber-500 mx-auto mb-1" />
+                <p className="text-[11px] font-bold text-slate-400">ጠቅላላ ነጥብ</p>
+                <p className="text-lg font-black text-slate-900 dark:text-white">{summaryStats.totalPoints}</p>
+              </div>
+              <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-100 dark:border-slate-800 text-center">
+                <Clock className="w-5 h-5 text-sky-500 mx-auto mb-1" />
+                <p className="text-[11px] font-bold text-slate-400">የተሰጠ ሰዓት</p>
+                <p className="text-lg font-black text-slate-900 dark:text-white">
+                  {quiz.duration > 0 ? `${quiz.duration} ደቂቃ` : 'ያለ ገደብ'}
+                </p>
+              </div>
+              <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-100 dark:border-slate-800 text-center">
+                <Award className="w-5 h-5 text-emerald-500 mx-auto mb-1" />
+                <p className="text-[11px] font-bold text-slate-400">ማለፊያ</p>
+                <p className="text-lg font-black text-slate-900 dark:text-white">{quiz.passingMark ?? 50}%</p>
+              </div>
+            </div>
+
+            {/* Calm Instructions */}
+            <div className="p-4 rounded-2xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-100 dark:border-blue-900/60 space-y-2">
+              <p className="text-xs font-extrabold text-[#0f3470] dark:text-blue-200 flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-[#1657b8]" />
+                ከመጀመርዎ በፊት አጭር መመሪያ
+              </p>
+              <ul className="space-y-1.5 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                <li>• <strong>መልሶችዎ በራስ-ሰር ይቀመጣሉ</strong> — ኢንተርኔት ቢቋረጥ ወይም ገጹ ቢታደስ አይጠፉም።</li>
+                <li>• ለመመለስ የከበደዎትን ጥያቄ <strong>🚩 ምልክት</strong> አድርገው በኋላ መመለስ ይችላሉ።</li>
+                {quiz.duration > 0 && (
+                  <li>• ሰዓቱ የሚጀምረው ከታች <strong>«ፈተናውን ጀምር»</strong> የሚለውን ሲጫኑ ብቻ ነው።</li>
+                )}
+                {attemptMeta.maxAttempts > 1 && (
+                  <li>
+                    • ሙከራ፦ <strong>#{attemptMeta.attemptsUsed + 1}</strong> ከ <strong>{attemptMeta.maxAttempts}</strong>።
+                  </li>
+                )}
+              </ul>
+            </div>
+
+            {/* Big Start Button */}
+            <div className="flex flex-col sm:flex-row items-center justify-end gap-2.5 pt-1">
+              <Link
+                to="/dashboard/exams"
+                className="w-full sm:w-auto text-center px-5 py-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
               >
-                <span
-                  className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-black shrink-0 transition-colors ${
+                በኋላ እወስዳለሁ
+              </Link>
+              <button
+                type="button"
+                onClick={handleStartExam}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-7 py-3.5 rounded-xl bg-[#1657b8] hover:bg-[#124796] text-white text-sm font-black shadow-md transition-all cursor-pointer"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                ፈተናውን ጀምር (Start Exam)
+              </button>
+            </div>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
+  /* ==================== PHASE 2: ACTIVE DISTRACTION-FREE EXAM RUNNER ==================== */
+  const isCriticalTime = secondsLeft !== null && secondsLeft <= 120;
+  const isWarningTime = secondsLeft !== null && secondsLeft > 120 && secondsLeft <= 300;
+  const activeQuestion = questions[currentIndex];
+  const compactNavDefault = questions.length > 12;
+
+  const renderQuestionCard = (q, idx) => {
+    const isFlagged = Boolean(flagged[q._id]);
+    const currentAns = answers[q._id] || '';
+    const hasAnswer = String(currentAns).trim().length > 0;
+
+    return (
+      <Card key={q._id} variant="default" padding="lg" className="space-y-5 shadow-sm">
+        {/* Question Header */}
+        <div className="flex items-start justify-between gap-3">
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-2.5 py-0.5 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-[#1657b8] dark:text-blue-300 text-[11px] font-black">
+                ጥያቄ {idx + 1} / {questions.length}
+              </span>
+              <Badge variant="neutral" size="xs">
+                {q.points || 1} ነጥብ
+              </Badge>
+              {isFlagged && (
+                <Badge variant="warning" size="xs">
+                  🚩 ለድጋሚ እይታ ተመልክቷል
+                </Badge>
+              )}
+            </div>
+            <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white leading-relaxed">
+              {q.text}
+            </h3>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => toggleFlag(q._id)}
+            title={isFlagged ? 'ምልክቱን አንሳ' : 'ለድጋሚ እይታ ምልክት አድርግ (F)'}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-bold shrink-0 transition-colors cursor-pointer ${
+              isFlagged
+                ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300'
+                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-500 hover:text-amber-600 hover:border-amber-300'
+            }`}
+          >
+            <Flag className={`w-3.5 h-3.5 ${isFlagged ? 'fill-current' : ''}`} />
+            <span className="hidden sm:inline">{isFlagged ? 'ተመልክቷል' : 'ምልክት'}</span>
+          </button>
+        </div>
+
+        {/* Multiple Choice */}
+        {q.type === 'Multiple Choice' && (
+          <div className="space-y-2.5">
+            {(q.options || []).map((opt, optIdx) => {
+              const letter = String.fromCharCode(65 + optIdx);
+              const selected = currentAns === opt;
+              return (
+                <button
+                  key={`${q._id}-${optIdx}`}
+                  type="button"
+                  onClick={() => handleAnswerChange(q._id, opt)}
+                  className={`w-full text-left flex items-center gap-3.5 p-4 rounded-2xl border-2 transition-all cursor-pointer ${
                     selected
-                      ? 'bg-[#1657b8] text-white'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                      ? 'border-[#1657b8] bg-blue-50/90 dark:bg-blue-950/50 text-slate-900 dark:text-white shadow-xs ring-2 ring-[#1657b8]/15'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-[#1657b8]/50 hover:bg-slate-50 dark:hover:bg-slate-800/70'
                   }`}
                 >
-                  {selected ? '✓' : letter}
-                </span>
-                <span className="text-sm font-semibold leading-snug">{opt}</span>
-              </button>
-            );
-          })}
+                  <span
+                    className={`w-9 h-9 rounded-xl flex items-center justify-center text-xs font-black shrink-0 transition-colors ${
+                      selected
+                        ? 'bg-[#1657b8] text-white'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {selected ? '✓' : letter}
+                  </span>
+                  <span className="text-sm sm:text-[15px] font-semibold leading-snug flex-1">
+                    {opt}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* True / False */}
+        {q.type === 'True/False' && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {[
+              { val: 'True', label: 'እውነት (True)', emoji: '✅' },
+              { val: 'False', label: 'ሐሰት (False)', emoji: '❌' },
+            ].map((item) => {
+              const selected = currentAns === item.val;
+              return (
+                <button
+                  key={item.val}
+                  type="button"
+                  onClick={() => handleAnswerChange(q._id, item.val)}
+                  className={`p-4 sm:p-5 rounded-2xl border-2 text-center font-extrabold text-sm sm:text-base transition-all cursor-pointer flex items-center justify-center gap-2.5 ${
+                    selected
+                      ? 'border-[#1657b8] bg-blue-50/90 dark:bg-blue-950/50 text-[#1657b8] dark:text-blue-300 shadow-xs ring-2 ring-[#1657b8]/15'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-[#1657b8]/50'
+                  }`}
+                >
+                  <span className="text-lg">{item.emoji}</span>
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Short Answer / Essay / Fill in the Blank */}
+        {['Short Answer', 'Essay', 'Fill in the Blank'].includes(q.type) && (
+          <div className="space-y-1.5">
+            <textarea
+              rows={q.type === 'Essay' ? 5 : 3}
+              value={currentAns}
+              onChange={(e) => handleAnswerChange(q._id, e.target.value)}
+              placeholder="መልስዎን እዚህ በግልጽ ይጻፉ..."
+              className="w-full px-4 py-3 rounded-2xl border-2 border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:border-[#1657b8] leading-relaxed"
+            />
+            <div className="flex items-center justify-between text-[11px] text-slate-400 px-1">
+              <span>መልስዎ በራስ-ሰር እየተቀመጠ ነው</span>
+              <span>{currentAns.length} ፊደላት</span>
+            </div>
+          </div>
+        )}
+
+        {/* Subtle Clear Answer + Keyboard Hint Row */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          {hasAnswer ? (
+            <button
+              type="button"
+              onClick={() => handleAnswerChange(q._id, '')}
+              className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-400 hover:text-rose-500 transition-colors cursor-pointer"
+            >
+              <Eraser className="w-3.5 h-3.5" /> መልስ አጽዳ
+            </button>
+          ) : (
+            <span />
+          )}
+
+          {viewMode === 'single' && ['Multiple Choice', 'True/False'].includes(q.type) && (
+            <span className="hidden md:inline text-[11px] text-slate-400">
+              ⌨️ አቋራጭ፦ 1–4 ምርጫ • ←/→ ቀዳሚ/ቀጣይ • F ምልክት
+            </span>
+          )}
         </div>
-      )}
-
-      {/* True / False */}
-      {q.type === 'True/False' && (
-        <div className="grid grid-cols-2 gap-3">
-          {[
-            { val: 'True', label: 'እውነት (True)', emoji: '✅' },
-            { val: 'False', label: 'ሐሰት (False)', emoji: '❌' },
-          ].map((item) => {
-            const selected = answers[q._id] === item.val;
-            return (
-              <button
-                key={item.val}
-                type="button"
-                onClick={() => handleAnswerChange(q._id, item.val)}
-                className={`p-4 rounded-xl border-2 text-center font-bold text-sm transition-all cursor-pointer flex items-center justify-center gap-2 ${
-                  selected
-                    ? 'border-[#1657b8] bg-blue-50/80 dark:bg-blue-950/50 text-[#1657b8] dark:text-blue-300 shadow-xs'
-                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-[#1657b8]/50'
-                }`}
-              >
-                <span>{item.emoji}</span>
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Short Answer / Essay / Fill in the Blank */}
-      {['Short Answer', 'Essay', 'Fill in the Blank'].includes(q.type) && (
-        <textarea
-          rows={q.type === 'Essay' ? 5 : 3}
-          value={answers[q._id] || ''}
-          onChange={(e) => handleAnswerChange(q._id, e.target.value)}
-          placeholder="መልስዎን እዚህ ይጻፉ..."
-          className="w-full px-4 py-3 rounded-xl border-2 border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:border-[#1657b8]"
-        />
-      )}
-    </Card>
-  );
-
-  const isLowTime = secondsLeft !== null && secondsLeft <= 120;
-  const activeQuestion = questions[currentIndex];
+      </Card>
+    );
+  };
 
   return (
-    <div className="max-w-3xl mx-auto space-y-5 font-sans">
-      {/* Sticky Exam Top Bar */}
-      <div className="sticky top-14 sm:top-16 z-20 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-sm space-y-3">
+    <div className="max-w-3xl mx-auto space-y-5 font-sans pb-8">
+      {/* Restored Draft Notice */}
+      {hasRestoredDraft && (
+        <div className="px-4 py-2.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs font-bold text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2">
+          <span>💾 ቀደም ሲል የጀመሩት ፈተና ከቆሙበት ቀጥሏል።</span>
+          <button
+            type="button"
+            onClick={() => setHasRestoredDraft(false)}
+            className="text-amber-700 dark:text-amber-300 hover:underline cursor-pointer"
+          >
+            እሺ
+          </button>
+        </div>
+      )}
+
+      {/* ==================== STICKY EXAM TOP BAR ==================== */}
+      <div className="sticky top-14 sm:top-16 z-20 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 shadow-sm space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <Link
               to="/dashboard/exams"
-              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white"
-              title="ወደ ፈተናዎች ተመለስ"
+              className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white shrink-0"
+              title="ወደ ፈተናዎች ተመለስ (መልሶችዎ ተቀምጠዋል)"
             >
               <ArrowLeft className="w-4 h-4" />
             </Link>
@@ -414,18 +797,33 @@ const StudentTakeExam = () => {
               <h1 className="text-sm sm:text-base font-black text-slate-900 dark:text-white truncate">
                 {quiz?.title}
               </h1>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {answeredCount} ከ {questions.length} ጥያቄ ተመልሷል ({progressPct}%)
-              </p>
+              <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                <span>
+                  {summaryStats.answeredCount}/{questions.length} ተመልሷል ({summaryStats.progressPct}%)
+                </span>
+                {summaryStats.flaggedCount > 0 && (
+                  <span className="text-amber-600 dark:text-amber-400 font-bold">
+                    • 🚩 {summaryStats.flaggedCount}
+                  </span>
+                )}
+                {lastSavedText && (
+                  <span className="hidden sm:inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400">
+                    • <Save className="w-3 h-3" /> {lastSavedText}
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Smart Countdown Timer */}
             {secondsLeft !== null && (
               <div
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-mono text-xs font-black border ${
-                  isLowTime
-                    ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300 border-rose-200 dark:border-rose-800 animate-pulse'
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-mono text-xs sm:text-sm font-black border ${
+                  isCriticalTime
+                    ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300 border-rose-300 dark:border-rose-800 animate-pulse'
+                    : isWarningTime
+                    ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-800'
                     : 'bg-blue-50 dark:bg-blue-950/60 text-[#1657b8] dark:text-blue-300 border-blue-200 dark:border-blue-800'
                 }`}
               >
@@ -434,6 +832,7 @@ const StudentTakeExam = () => {
               </div>
             )}
 
+            {/* Toggle Single vs All Mode */}
             <button
               type="button"
               onClick={() => setViewMode((v) => (v === 'single' ? 'all' : 'single'))}
@@ -452,45 +851,78 @@ const StudentTakeExam = () => {
                 </>
               )}
             </button>
+
+            {/* Quick Submit Button (Always reachable once student starts answering) */}
+            <button
+              type="button"
+              onClick={() => setShowConfirm(true)}
+              disabled={submitting}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shadow-xs cursor-pointer disabled:opacity-50"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">አስገባ</span>
+            </button>
           </div>
         </div>
 
         {/* Linear Progress Bar */}
         <div className="w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
           <div
-            className="h-full bg-gradient-to-r from-[#1657b8] to-emerald-500 transition-all duration-300 rounded-full"
-            style={{ width: `${progressPct}%` }}
+            className="h-full bg-gradient-to-r from-[#1657b8] via-sky-500 to-emerald-500 transition-all duration-300 rounded-full"
+            style={{ width: `${summaryStats.progressPct}%` }}
           />
         </div>
 
-        {/* Question Number Pills (in single mode) */}
+        {/* Question Number Navigator (collapsible when > 12 questions so phones stay clean!) */}
         {viewMode === 'single' && questions.length > 1 && (
-          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-            {questions.map((q, idx) => {
-              const isCurrent = idx === currentIndex;
-              const isAnswered = String(answers[q._id] || '').trim().length > 0;
-              return (
-                <button
-                  key={q._id}
-                  type="button"
-                  onClick={() => setCurrentIndex(idx)}
-                  className={`w-7 h-7 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                    isCurrent
-                      ? 'bg-[#1657b8] text-white shadow-xs scale-105'
-                      : isAnswered
-                      ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'
-                  }`}
-                >
-                  {idx + 1}
-                </button>
-              );
-            })}
+          <div>
+            {compactNavDefault && (
+              <button
+                type="button"
+                onClick={() => setShowNavGrid((v) => !v)}
+                className="w-full flex items-center justify-between text-xs font-bold text-slate-600 dark:text-slate-300 py-1 cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Grid className="w-3.5 h-3.5 text-[#1657b8]" />
+                  የጥያቄዎች ዝርዝር (ጥያቄ {currentIndex + 1} ከ {questions.length})
+                </span>
+                {showNavGrid ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </button>
+            )}
+
+            {(!compactNavDefault || showNavGrid) && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                {questions.map((q, idx) => {
+                  const isCurrent = idx === currentIndex;
+                  const isAnswered = String(answers[q._id] || '').trim().length > 0;
+                  const isFlagged = Boolean(flagged[q._id]);
+                  return (
+                    <button
+                      key={q._id}
+                      type="button"
+                      onClick={() => jumpToQuestion(idx)}
+                      className={`relative w-8 h-8 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
+                        isCurrent
+                          ? 'bg-[#1657b8] text-white shadow-sm scale-105 ring-2 ring-[#1657b8]/30'
+                          : isAnswered
+                          ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {idx + 1}
+                      {isFlagged && (
+                        <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-500 ring-2 ring-white dark:ring-slate-900" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </div>
 
-      {/* Question Display */}
+      {/* ==================== QUESTION DISPLAY ==================== */}
       {viewMode === 'single' ? (
         <>
           {activeQuestion && renderQuestionCard(activeQuestion, currentIndex)}
@@ -501,16 +933,20 @@ const StudentTakeExam = () => {
               type="button"
               disabled={currentIndex === 0}
               onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-bold disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 sm:px-5 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-bold disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" /> ቀዳሚ
             </button>
+
+            <span className="text-xs font-extrabold text-slate-400">
+              {currentIndex + 1} / {questions.length}
+            </span>
 
             {currentIndex < questions.length - 1 ? (
               <button
                 type="button"
                 onClick={() => setCurrentIndex((i) => Math.min(questions.length - 1, i + 1))}
-                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#1657b8] hover:bg-[#124796] text-white text-xs sm:text-sm font-bold shadow-sm cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-5 sm:px-6 py-3 rounded-xl bg-[#1657b8] hover:bg-[#124796] text-white text-xs sm:text-sm font-black shadow-sm cursor-pointer"
               >
                 ቀጣይ <ArrowRight className="w-4 h-4" />
               </button>
@@ -519,7 +955,7 @@ const StudentTakeExam = () => {
                 type="button"
                 onClick={() => setShowConfirm(true)}
                 disabled={submitting}
-                className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-black shadow-md cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-black shadow-md cursor-pointer disabled:opacity-50"
               >
                 <Send className="w-4 h-4" /> ፈተናውን አስገባ
               </button>
@@ -533,14 +969,14 @@ const StudentTakeExam = () => {
             type="button"
             onClick={() => setShowConfirm(true)}
             disabled={submitting}
-            className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm shadow-lg flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+            className="w-full py-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm shadow-lg flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
           >
-            <Send className="w-4 h-4" /> ፈተናውን አስገባ ({answeredCount}/{questions.length})
+            <Send className="w-4 h-4" /> ፈተናውን አስገባ ({summaryStats.answeredCount}/{questions.length})
           </button>
         </div>
       )}
 
-      {/* Clean Pre-Submit Confirmation Modal */}
+      {/* ==================== SMART PRE-SUBMIT REVIEW MODAL ==================== */}
       {showConfirm && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
@@ -548,27 +984,90 @@ const StudentTakeExam = () => {
             if (e.target === e.currentTarget && !submitting) setShowConfirm(false);
           }}
         >
-          <div className="w-full max-w-sm bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-2xl p-6 shadow-2xl space-y-4 text-center">
-            <div className="w-12 h-12 rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-[#1657b8] dark:text-blue-400 flex items-center justify-center mx-auto">
-              <Send className="w-6 h-6" />
-            </div>
-            <div>
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-3xl p-6 shadow-2xl space-y-5">
+            <div className="text-center space-y-1.5">
+              <div className="w-12 h-12 rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-[#1657b8] dark:text-blue-400 flex items-center justify-center mx-auto">
+                <Send className="w-6 h-6" />
+              </div>
               <h3 className="text-lg font-black">ፈተናውን ለማስገባት ዝግጁ ነዎት?</h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                ከ {questions.length} ጥያቄዎች ውስጥ <strong>{answeredCount}</strong> መልሰዋል።
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                ከማስገባትዎ በፊት የመልሶችዎን ሁኔታ በአጭሩ ያረጋግጡ።
               </p>
-              {answeredCount < questions.length && (
-                <p className="text-xs font-bold text-amber-600 dark:text-amber-400 mt-2">
-                  ⚠️ {questions.length - answeredCount} ያልተመለሱ ጥያቄዎች አሉ!
-                </p>
-              )}
             </div>
-            <div className="flex items-center gap-2 pt-2">
+
+            {/* 3-Tile Status Breakdown */}
+            <div className="grid grid-cols-3 gap-2.5 text-center">
+              <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900">
+                <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">✅ ተመልሷል</p>
+                <p className="text-xl font-black text-emerald-700 dark:text-emerald-300 mt-0.5">
+                  {summaryStats.answeredCount}
+                </p>
+              </div>
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                <p className="text-[11px] font-bold text-slate-500">⬜ ያልተመለሰ</p>
+                <p className="text-xl font-black text-slate-800 dark:text-white mt-0.5">
+                  {summaryStats.unansweredCount}
+                </p>
+              </div>
+              <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900">
+                <p className="text-[11px] font-bold text-amber-700 dark:text-amber-300">🚩 ምልክት</p>
+                <p className="text-xl font-black text-amber-700 dark:text-amber-300 mt-0.5">
+                  {summaryStats.flaggedCount}
+                </p>
+              </div>
+            </div>
+
+            {/* Quick-Jump Shortcuts to Unanswered / Flagged Questions */}
+            {(summaryStats.unansweredCount > 0 || summaryStats.flaggedCount > 0) && (
+              <div className="space-y-2.5 p-3.5 rounded-2xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-900/60">
+                {summaryStats.unansweredCount > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-extrabold text-amber-900 dark:text-amber-200">
+                      ⚠️ ያልተመለሱ ጥያቄዎች (ለመሄድ ቁጥሩን ይጫኑ)፦
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {summaryStats.unansweredIndices.slice(0, 10).map((idx) => (
+                        <button
+                          key={`unans-${idx}`}
+                          type="button"
+                          onClick={() => jumpToQuestion(idx)}
+                          className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 text-xs font-black text-amber-800 dark:text-amber-200 hover:bg-amber-100 cursor-pointer"
+                        >
+                          #{idx + 1}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {summaryStats.flaggedCount > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-extrabold text-amber-900 dark:text-amber-200">
+                      🚩 ምልክት የተደረገባቸው ጥያቄዎች፦
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {summaryStats.flaggedIndices.slice(0, 10).map((idx) => (
+                        <button
+                          key={`flag-${idx}`}
+                          type="button"
+                          onClick={() => jumpToQuestion(idx)}
+                          className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 text-xs font-black text-amber-800 dark:text-amber-200 hover:bg-amber-100 cursor-pointer"
+                        >
+                          🚩 #{idx + 1}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center gap-2.5 pt-1">
               <button
                 type="button"
                 disabled={submitting}
                 onClick={() => setShowConfirm(false)}
-                className="flex-1 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800"
+                className="flex-1 py-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800"
               >
                 ተመልሼ ልይ
               </button>
@@ -576,9 +1075,13 @@ const StudentTakeExam = () => {
                 type="button"
                 disabled={submitting}
                 onClick={handleSubmit}
-                className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                className="flex-1 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-sm"
               >
-                {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                {submitting ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4" />
+                )}
                 አዎ፣ አስገባ
               </button>
             </div>
