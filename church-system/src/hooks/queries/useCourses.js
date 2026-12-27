@@ -69,6 +69,32 @@ export function useCreateCourse() {
 }
 
 /**
+ * Bulk create courses across multiple grades
+ */
+export function useBulkCreateCourses() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload) => {
+      const res = await apiFetch('/api/admin/courses/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || 'Failed to bulk assign courses');
+      return data;
+    },
+    onSuccess: (data) => {
+      toast.success(data.message || 'ኮርሶቹ በብዛት ተመድበዋል!');
+      queryClient.invalidateQueries({ queryKey: COURSES_QUERY_KEY });
+    },
+    onError: (err) => {
+      toast.error(err.message || 'ስህተት ተከስቷል');
+    },
+  });
+}
+
+/**
  * Update course
  */
 export function useUpdateCourse() {

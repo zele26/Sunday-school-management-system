@@ -16,6 +16,8 @@ import {
   BookOpen,
   Link2,
   Paperclip,
+  Layers,
+  Loader2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { apiFetch } from '../../api/apiClient';
@@ -61,6 +63,32 @@ const SHIFT_LABEL = {
   distance: '🌐 የርቀት',
 };
 
+const guessResourceTypeFromName = (name = '') => {
+  const ext = (String(name).split('.').pop() || '').toLowerCase();
+  if (ext === 'pdf') return 'PDF';
+  if (['mp3', 'm4a', 'wav', 'ogg', 'aac'].includes(ext)) return 'Audio';
+  if (['mp4', 'webm', 'mov', 'm4v'].includes(ext)) return 'Video';
+  if (['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg'].includes(ext)) return 'Image';
+  if (['doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'txt'].includes(ext)) return 'Document';
+  return 'PDF';
+};
+
+const guessResourceTypeFromUrl = (url = '') => {
+  const s = String(url).toLowerCase();
+  if (s.includes('youtube.com') || s.includes('youtu.be')) return 'YouTube';
+  if (/\.pdf(\?|$|#)/.test(s)) return 'PDF';
+  if (/\.(mp3|m4a|wav|ogg)(\?|$|#)/.test(s)) return 'Audio';
+  if (/\.(mp4|webm|mov)(\?|$|#)/.test(s)) return 'Video';
+  if (/\.(jpg|jpeg|png|webp|gif)(\?|$|#)/.test(s)) return 'Image';
+  return 'Link';
+};
+
+const formatFileSize = (bytes = 0) => {
+  if (!bytes) return '';
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+};
+
 const EMPTY_FORM = {
   title: '',
   description: '',
@@ -91,6 +119,21 @@ const ResourcesManagement = () => {
   const [saving, setSaving] = useState(false);
   const [notifyingId, setNotifyingId] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
+
+  // Bulk Upload modal state
+  const [showBulkModal, setShowBulkModal] = useState(false);
+  const [bulkTarget, setBulkTarget] = useState({
+    audience: 'Grade',
+    targetGrades: ['Grade 1'],
+    targetShift: 'all',
+    course: '',
+    notifyTelegram: true,
+  });
+  const [bulkItems, setBulkItems] = useState([]); // [{ id, kind:'file'|'link', file, title, resourceType, description, externalLink, fileUrl, fileName, status:'ready'|'uploading'|'done'|'error', error }]
+  const [bulkLinksText, setBulkLinksText] = useState('');
+  const [isDragging, setIsDragging] = useState(false);
+  const [bulkPublishing, setBulkPublishing] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState({ current: 0, total: 0 });
 
   const fetchAll = async () => {
     setLoading(true);
@@ -365,6 +408,260 @@ const ResourcesManagement = () => {
     }
   };
 
+  // ---------- Bulk Upload Handlers ----------
+  const openBulkModal = () => {
+    const initialGrades =
+      gradeFilter !== 'all' && gradeFilter !== 'All' ? [gradeFilter] : ['Grade 1'];
+    setBulkTarget({
+      audience: gradeFilter === 'All' ? 'All' : 'Grade',
+      targetGrades: initialGrades,
+      targetShift: 'all',
+      course: '',
+      notifyTelegram: true,
+    });
+    setBulkItems([]);
+    setBulkLinksText('');
+    setBulkProgress({ current: 0, total: 0 });
+    setShowBulkModal(true);
+  };
+
+  const toggleBulkGrade = (gradeVal) => {
+    setBulkTarget((prev) => {
+      const exists = prev.targetGrades.includes(gradeVal);
+      return {
+        ...prev,
+        targetGrades: exists
+          ? prev.targetGrades.filter((g) => g !== gradeVal)
+          : [...prev.targetGrades, gradeVal],
+      };
+    });
+  };
+
+  const addFilesToBulkQueue = (fileList) => {
+    const incoming = Array.from(fileList || []);
+    if (incoming.length === 0) return;
+
+    const accepted = [];
+    let skippedBig = 0;
+
+    for (const file of incoming) {
+      if (file.size > 25 * 1024 * 1024) {
+        skippedBig++;
+        continue;
+      }
+      accepted.push({
+        id: `file-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        kind: 'file',
+        file,
+        title: file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() || file.name,
+        resourceType: guessResourceTypeFromName(file.name),
+        description: '',
+        fileName: file.name,
+        fileUrl: '',
+        externalLink: '',
+        status: 'ready',
+        error: '',
+      });
+    }
+
+    if (skippedBig > 0) {
+      toast.error(`${skippedBig} ፋይል(ሎች) ከ25MB በላይ ስለሆኑ አልተካተቱም`);
+    }
+
+    setBulkItems((prev) => {
+      const combined = [...prev, ...accepted];
+      if (combined.length > 30) {
+        toast.info('በአንድ ጊዜ እስከ 30 ግብአቶች ብቻ ይፈቀዳሉ');
+        return combined.slice(0, 30);
+      }
+      return combined;
+    });
+  };
+
+  const handleAddBulkLinks = () => {
+    const lines = bulkLinksText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length === 0) {
+      toast.error('እባክዎ ቢያንስ አንድ ሊንክ ይለጥፉ');
+      return;
+    }
+
+    const parsed = [];
+    let invalidCount = 0;
+
+    for (const line of lines) {
+      let title = '';
+      let url = line;
+
+      // Support optional "Title | https://..." format
+      if (line.includes('|')) {
+        const [left, ...rest] = line.split('|');
+        title = left.trim();
+        url = rest.join('|').trim();
+      }
+
+      if (!/^https?:\/\//i.test(url)) {
+        invalidCount++;
+        continue;
+      }
+
+      if (!title) {
+        try {
+          const u = new URL(url);
+          const slug = decodeURIComponent(u.pathname.split('/').filter(Boolean).pop() || '')
+            .replace(/\.[^.]+$/, '')
+            .replace(/[_-]+/g, ' ')
+            .trim();
+          title = slug && slug.length > 2 ? slug : u.hostname.replace(/^www\./, '');
+        } catch {
+          title = 'የመማሪያ ሊንክ';
+        }
+      }
+
+      parsed.push({
+        id: `link-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        kind: 'link',
+        file: null,
+        title,
+        resourceType: guessResourceTypeFromUrl(url),
+        description: '',
+        fileName: '',
+        fileUrl: '',
+        externalLink: url,
+        status: 'ready',
+        error: '',
+      });
+    }
+
+    if (invalidCount > 0) {
+      toast.error(`${invalidCount} ትክክለኛ ያልሆነ ሊንክ ተዘሏል (በ https:// መጀመር አለበት)`);
+    }
+    if (parsed.length > 0) {
+      setBulkItems((prev) => [...prev, ...parsed].slice(0, 30));
+      setBulkLinksText('');
+      toast.success(`${parsed.length} ሊንክ(ኮች) ወደ ዝርዝሩ ተጨምረዋል`);
+    }
+  };
+
+  const updateBulkItem = (id, patch) => {
+    setBulkItems((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
+  };
+
+  const removeBulkItem = (id) => {
+    setBulkItems((prev) => prev.filter((it) => it.id !== id));
+  };
+
+  const handleBulkPublish = async (e) => {
+    e.preventDefault();
+    if (bulkTarget.audience === 'Grade' && bulkTarget.targetGrades.length === 0) {
+      toast.error('እባክዎ ቢያንስ አንድ ክፍል ይምረጡ');
+      return;
+    }
+    if (bulkTarget.audience === 'Course' && !bulkTarget.course) {
+      toast.error('እባክዎ ኮርስ ይምረጡ');
+      return;
+    }
+    if (bulkItems.length === 0) {
+      toast.error('እባክዎ ቢያንስ አንድ ፋይል ወይም ሊንክ ያክሉ');
+      return;
+    }
+
+    setBulkPublishing(true);
+    setBulkProgress({ current: 0, total: bulkItems.length });
+
+    const readyPayloadItems = [];
+    let failedUploads = 0;
+
+    for (let i = 0; i < bulkItems.length; i++) {
+      const item = bulkItems[i];
+      setBulkProgress({ current: i + 1, total: bulkItems.length });
+
+      if (item.kind === 'file' && item.file && !item.fileUrl) {
+        updateBulkItem(item.id, { status: 'uploading', error: '' });
+        try {
+          const formData = new FormData();
+          formData.append('file', item.file);
+          const upRes = await apiFetch('/api/upload/resource', {
+            method: 'POST',
+            body: formData,
+          });
+          const upJson = await upRes.json().catch(() => ({}));
+          if (!upRes.ok || !upJson.url) {
+            throw new Error(upJson.message || 'Upload failed');
+          }
+          updateBulkItem(item.id, {
+            status: 'done',
+            fileUrl: upJson.url,
+            fileName: upJson.fileName || item.file.name,
+          });
+          readyPayloadItems.push({
+            title: item.title.trim() || item.file.name,
+            description: item.description.trim(),
+            resourceType: item.resourceType,
+            fileUrl: upJson.url,
+            fileName: upJson.fileName || item.file.name,
+            externalLink: '',
+          });
+        } catch (err) {
+          failedUploads++;
+          updateBulkItem(item.id, { status: 'error', error: err.message || 'መጫን አልተቻለም' });
+        }
+      } else {
+        readyPayloadItems.push({
+          title: item.title.trim() || 'የመማሪያ ግብአት',
+          description: item.description.trim(),
+          resourceType: item.resourceType,
+          fileUrl: item.fileUrl || '',
+          fileName: item.fileName || '',
+          externalLink: item.externalLink || '',
+        });
+        updateBulkItem(item.id, { status: 'done' });
+      }
+    }
+
+    if (readyPayloadItems.length === 0) {
+      toast.error('ምንም ፋይል በተሳካ ሁኔታ አልተጫነም');
+      setBulkPublishing(false);
+      return;
+    }
+
+    try {
+      const res = await apiFetch('/api/resources/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          audience: bulkTarget.audience,
+          targetGrades: bulkTarget.audience === 'Grade' ? bulkTarget.targetGrades : [],
+          targetGrade: bulkTarget.audience === 'Grade' ? bulkTarget.targetGrades[0] || '' : '',
+          targetShift: bulkTarget.targetShift,
+          course: bulkTarget.audience === 'Course' ? bulkTarget.course : null,
+          notifyTelegram: bulkTarget.notifyTelegram,
+          items: readyPayloadItems,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success) {
+        toast.success(
+          json.message || `${readyPayloadItems.length} ግብአቶች በተሳካ ሁኔታ ተለቀዋል!`
+        );
+        if (failedUploads > 0) {
+          toast.error(`${failedUploads} ፋይል(ሎች) መጫን ስላልተቻለ እንደገና ይሞክሩ`);
+        } else {
+          setShowBulkModal(false);
+        }
+        fetchAll();
+      } else {
+        toast.error(json.message || 'ግብአቶቹን ማስቀመጥ አልተቻለም');
+      }
+    } catch (err) {
+      toast.error(err.message || 'ስህተት ተፈጥሯል');
+    } finally {
+      setBulkPublishing(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -373,10 +670,14 @@ const ResourcesManagement = () => {
         icon={FileText}
         badge={<Badge variant="neutral" size="sm">{resources.length} ግብአቶች</Badge>}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" size="sm" onClick={fetchAll} disabled={loading} className="gap-1.5">
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>አድስ</span>
+            </Button>
+            <Button variant="outline" size="sm" onClick={openBulkModal} className="gap-1.5 font-bold border-[#1657b8]/40 text-[#1657b8] dark:text-blue-400">
+              <Layers className="w-4 h-4" />
+              <span>በብዛት ጫን (Bulk)</span>
             </Button>
             <Button variant="primary" size="sm" onClick={() => openCreateModal()} className="gap-1.5 font-semibold">
               <UploadCloud className="w-4 h-4" />
@@ -814,7 +1115,7 @@ const ResourcesManagement = () => {
               </div>
 
               {/* Telegram Group Notify Option (on new post) */}
-              {!editingId && (form.audience === 'Grade' || form.audience === 'All') && (
+              {!editingId && (
                 <label className="flex items-center gap-2.5 p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/70 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer">
                   <input
                     type="checkbox"
@@ -822,7 +1123,7 @@ const ResourcesManagement = () => {
                     onChange={(e) => setForm((prev) => ({ ...prev, notifyTelegram: e.target.checked }))}
                     className="w-4 h-4 rounded accent-[#1657b8]"
                   />
-                  <span>✈️ ወደ ተመረጡት ክፍሎች የቴሌግራም ግሩፕ ወዲያውኑ አሳውቅ (Notify Grade Telegram Group)</span>
+                  <span>✈️ ወደ ተመረጡት ክፍሎች የቴሌግራም ግሩፕ ወዲያውኑ አሳውቅ (Notify Telegram Group)</span>
                 </label>
               )}
 
@@ -842,6 +1143,342 @@ const ResourcesManagement = () => {
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {/* ==================== BULK UPLOAD MODAL (Multi-File + Multi-Link) ==================== */}
+      {showBulkModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !bulkPublishing) setShowBulkModal(false);
+          }}
+        >
+          <form
+            onSubmit={handleBulkPublish}
+            className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden"
+          >
+            {/* Header */}
+            <div className="px-5 py-4 bg-gradient-to-r from-[#0f3470] to-[#1657b8] text-white flex items-center justify-between gap-3 shrink-0">
+              <div>
+                <h3 className="text-base sm:text-lg font-black flex items-center gap-2">
+                  <Layers className="w-5 h-5 text-amber-300" />
+                  በብዛት ግብአቶችን ጫን (Bulk Resource Upload)
+                </h3>
+                <p className="text-[11px] text-blue-100">
+                  ብዙ ፋይሎችን ወይም ሊንኮችን በአንድ ጊዜ ለአንድ ኮርስ ወይም ክፍል ይልቀቁ (እስከ 30 ግብአት)
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={bulkPublishing}
+                onClick={() => setShowBulkModal(false)}
+                className="p-1.5 rounded-lg bg-white/15 hover:bg-rose-500 text-white cursor-pointer disabled:opacity-40"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="flex-1 overflow-y-auto p-5 space-y-5">
+              {/* Step 1: Shared Target Selector */}
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                    1. የሚደርሰው ለማን? (Target for all items)
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {[
+                      { id: 'Grade', label: '🏫 ለክፍል ደረጃ' },
+                      { id: 'Course', label: '📘 ለኮርስ' },
+                      { id: 'All', label: '🌍 ለሁሉም' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setBulkTarget((prev) => ({ ...prev, audience: opt.id }))}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                          bulkTarget.audience === opt.id
+                            ? 'bg-[#1657b8] text-white border-[#1657b8]'
+                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {bulkTarget.audience === 'Grade' && (
+                  <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5">
+                    {ALL_GRADES.map((g) => {
+                      const active = bulkTarget.targetGrades.includes(g);
+                      return (
+                        <button
+                          key={g}
+                          type="button"
+                          onClick={() => toggleBulkGrade(g)}
+                          className={`py-1.5 px-2 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#1657b8] text-white border-[#1657b8]'
+                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-[#1657b8]/50'
+                          }`}
+                        >
+                          {active ? '✓ ' : ''}
+                          {formatGradeAmharic(g)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {bulkTarget.audience === 'Course' && (
+                  <select
+                    value={bulkTarget.course}
+                    onChange={(e) => setBulkTarget((prev) => ({ ...prev, course: e.target.value }))}
+                    className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                  >
+                    <option value="">-- ኮርስ ይምረጡ --</option>
+                    {courses.map((c) => (
+                      <option key={c._id} value={c._id}>
+                        {c.name} {c.grade ? `(${formatGradeAmharic(c.grade)})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">ፈረቃ:</span>
+                  {[
+                    { id: 'all', label: 'ሁሉም ፈረቃ' },
+                    { id: 'weekend', label: '☀️ ቀን' },
+                    { id: 'night', label: '🌙 ማታ' },
+                    { id: 'distance', label: '🌐 የርቀት' },
+                  ].map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => setBulkTarget((prev) => ({ ...prev, targetShift: s.id }))}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                        bulkTarget.targetShift === s.id
+                          ? 'bg-slate-900 dark:bg-amber-400 text-white dark:text-slate-950 border-slate-900 dark:border-amber-400'
+                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Step 2: Add Multiple Files OR Multiple Links */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {/* Multi-File Dropzone */}
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDragging(true);
+                  }}
+                  onDragLeave={() => setIsDragging(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setIsDragging(false);
+                    addFilesToBulkQueue(e.dataTransfer.files);
+                  }}
+                  className={`p-5 rounded-xl border-2 border-dashed text-center flex flex-col items-center justify-center gap-2 transition-colors ${
+                    isDragging
+                      ? 'border-[#1657b8] bg-blue-50/70 dark:bg-blue-950/40'
+                      : 'border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40'
+                  }`}
+                >
+                  <UploadCloud className="w-8 h-8 text-[#1657b8] dark:text-blue-400" />
+                  <p className="text-xs font-extrabold text-slate-800 dark:text-white">
+                    2ሀ. ብዙ ፋይሎችን እዚህ ይጎትቱ ወይም ይምረጡ
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    PDF, Word, PPT, MP3, MP4, Images (እስከ 25MB በእያንዳንዱ)
+                  </p>
+                  <label className="mt-1 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1657b8] hover:bg-[#124796] text-white text-xs font-bold cursor-pointer">
+                    <Paperclip className="w-3.5 h-3.5" />
+                    <span>ፋይሎችን ምረጥ (Multiple)</span>
+                    <input
+                      type="file"
+                      multiple
+                      disabled={bulkPublishing}
+                      onChange={(e) => {
+                        addFilesToBulkQueue(e.target.files);
+                        e.target.value = '';
+                      }}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+
+                {/* Multi-Link Paste */}
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/40 flex flex-col justify-between gap-2">
+                  <div className="space-y-1">
+                    <label className="text-xs font-extrabold text-slate-800 dark:text-white flex items-center gap-1.5">
+                      <Link2 className="w-3.5 h-3.5 text-emerald-600" />
+                      2ለ. ብዙ ሊንኮችን ይለጥፉ (በአንድ መስመር 1 ሊንክ)
+                    </label>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                      YouTube / Google Drive ሊንኮች (ወይም <code className="font-mono">ርዕስ | https://...</code>)
+                    </p>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={bulkLinksText}
+                    disabled={bulkPublishing}
+                    onChange={(e) => setBulkLinksText(e.target.value)}
+                    placeholder={`ምዕራፍ 1 | https://youtu.be/...\nhttps://drive.google.com/file/d/...`}
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
+                  />
+                  <button
+                    type="button"
+                    disabled={bulkPublishing || !bulkLinksText.trim()}
+                    onClick={handleAddBulkLinks}
+                    className="w-full py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-40"
+                  >
+                    + ሊንኮችን ወደ ዝርዝሩ ጨምር
+                  </button>
+                </div>
+              </div>
+
+              {/* Step 3: Queued Items Preview & Inline Edit */}
+              {bulkItems.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-extrabold text-slate-800 dark:text-white">
+                      3. ለመጫን የተዘጋጁ ግብአቶች ({bulkItems.length})
+                    </span>
+                    {!bulkPublishing && (
+                      <button
+                        type="button"
+                        onClick={() => setBulkItems([])}
+                        className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
+                      >
+                        ሁሉንም አጽዳ
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                    {bulkItems.map((item, idx) => (
+                      <div
+                        key={item.id}
+                        className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center gap-2.5 ${
+                          item.status === 'error'
+                            ? 'border-rose-300 bg-rose-50/60 dark:bg-rose-950/30'
+                            : item.status === 'done'
+                            ? 'border-emerald-300 bg-emerald-50/50 dark:bg-emerald-950/30'
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'
+                        }`}
+                      >
+                        <span className="text-xs font-black text-slate-400 w-5 shrink-0">
+                          {idx + 1}.
+                        </span>
+                        <input
+                          type="text"
+                          value={item.title}
+                          disabled={bulkPublishing}
+                          onChange={(e) => updateBulkItem(item.id, { title: e.target.value })}
+                          placeholder="የግብአቱ ርዕስ..."
+                          className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                        />
+                        <select
+                          value={item.resourceType}
+                          disabled={bulkPublishing}
+                          onChange={(e) => updateBulkItem(item.id, { resourceType: e.target.value })}
+                          className="px-2 py-1.5 text-xs font-bold rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                        >
+                          {RESOURCE_TYPES.map((t) => (
+                            <option key={t.value} value={t.value}>
+                              {t.icon} {t.value}
+                            </option>
+                          ))}
+                        </select>
+                        <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
+                          <span className="text-[10px] font-mono text-slate-500 max-w-[110px] truncate">
+                            {item.kind === 'file'
+                              ? formatFileSize(item.file?.size)
+                              : '🔗 Link'}
+                          </span>
+                          {item.status === 'uploading' && (
+                            <Loader2 className="w-4 h-4 animate-spin text-[#1657b8]" />
+                          )}
+                          {item.status === 'done' && (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                          )}
+                          {item.status === 'error' && (
+                            <span className="text-[10px] font-bold text-rose-600">{item.error}</span>
+                          )}
+                          {!bulkPublishing && (
+                            <button
+                              type="button"
+                              onClick={() => removeBulkItem(item.id)}
+                              className="p-1 rounded-lg text-slate-400 hover:text-rose-600 cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Single Summary Telegram Notification Checkbox */}
+              <label className="flex items-center gap-2.5 p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/70 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={bulkPublishing}
+                  checked={bulkTarget.notifyTelegram}
+                  onChange={(e) => setBulkTarget((prev) => ({ ...prev, notifyTelegram: e.target.checked }))}
+                  className="w-4 h-4 rounded accent-[#1657b8]"
+                />
+                <span>
+                  ✈️ አንድ የተጠቃለለ የቴሌግራም ማሳወቂያ ወደ የክፍሉ ግሩፕ ላክ (1 clean summary message for all items)
+                </span>
+              </label>
+            </div>
+
+            {/* Footer */}
+            <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                {bulkPublishing
+                  ? `በመጫን ላይ... (${bulkProgress.current} / ${bulkProgress.total})`
+                  : `${bulkItems.length} ግብአት ለመልቀቅ ተዘጋጅቷል`}
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={bulkPublishing}
+                  onClick={() => setShowBulkModal(false)}
+                >
+                  ሰርዝ
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  disabled={bulkPublishing || bulkItems.length === 0}
+                  className="font-bold gap-1.5"
+                >
+                  {bulkPublishing ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <UploadCloud className="w-4 h-4" />
+                  )}
+                  <span>
+                    {bulkPublishing
+                      ? `በመጫን ላይ (${bulkProgress.current}/${bulkProgress.total})...`
+                      : `ሁሉንም ልቀቅ (${bulkItems.length})`}
+                  </span>
+                </Button>
+              </div>
+            </div>
+          </form>
         </div>
       )}
     </div>
