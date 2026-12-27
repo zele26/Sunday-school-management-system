@@ -15,14 +15,17 @@ const { formatEthiopianDate } = require('../utils/ethiopianDate');
 const { getEthiopianTimeInfo } = require('./sessionAutoCloseService');
 
 // Deduplicate attendance records per student + session/date (Present/Late/Excused overrides Absent)
+// and skip any records belonging to cancelled sessions.
 const deduplicateBotAttendance = (records) => {
   const map = new Map();
   for (const r of records) {
+    if (r.sessionId && r.sessionId.status === 'cancelled') continue;
     const sId = r.student?._id ? r.student._id.toString() : (r.student ? r.student.toString() : (r.studentName || ''));
     const sessKey = r.sessionId?._id
       ? r.sessionId._id.toString()
       : (r.sessionId ? r.sessionId.toString() : (r.session || r.courseName || 'general'));
-    const dateKey = r.date ? new Date(r.date).toISOString().split('T')[0] : '';
+    const dateKey = r.sessionId?.sessionDate
+      || (r.date ? new Date(new Date(r.date).getTime() + 3 * 60 * 60 * 1000).toISOString().split('T')[0] : '');
     const key = r.sessionId ? `${sId}__${sessKey}` : `${sId}__${sessKey}__${dateKey}`;
     if (!map.has(key)) {
       map.set(key, r);
@@ -1201,9 +1204,9 @@ const initTelegramBot = async () => {
         const query = { student: student._id };
         let periodLabel = 'ጠቅላላ (All Time)';
         if (mode === 'month') {
-          const monthStart = new Date();
-          monthStart.setDate(monthStart.getDate() - 30);
-          monthStart.setHours(0, 0, 0, 0);
+          const ethNowStr = getEthiopianTimeInfo().dateString;
+          const monthStart = new Date(`${ethNowStr}T00:00:00.000+03:00`);
+          monthStart.setUTCDate(monthStart.getUTCDate() - 30);
           query.date = { $gte: monthStart };
           periodLabel = 'ያለፉት 30 ቀናት (Last 30 Days)';
         }
@@ -2444,6 +2447,7 @@ Start with 'በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ �
 
           const rawRecords = await Attendance.find({ date: { $gte: startOfDay, $lte: endOfDay } })
             .populate('student', 'firstName middleName lastName studentId grade batch studentPhone contactPhone')
+            .populate('sessionId', 'status sessionDate')
             .sort({ grade: 1, date: -1 })
             .lean();
 
@@ -2493,10 +2497,11 @@ Start with 'በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ �
 
         // MODE B: At-Risk Students (<75% attendance)
         if (lowerArg === 'atrisk' || lowerArg === 'at-risk' || lowerArg === 'risk' || lowerArg === 'ዝቅተኛ') {
-          const since = new Date();
-          since.setDate(since.getDate() - 60);
+          const since = new Date(`${todayStr}T00:00:00.000+03:00`);
+          since.setUTCDate(since.getUTCDate() - 60);
           const rawRecords = await Attendance.find({ date: { $gte: since } })
             .populate('student', 'firstName middleName lastName studentId grade batch studentPhone contactPhone')
+            .populate('sessionId', 'status sessionDate')
             .lean();
 
           const records = deduplicateBotAttendance(rawRecords);
@@ -2512,6 +2517,7 @@ Start with 'በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ �
                 grade: s.grade || s.batch || r.grade || '—',
                 phone: s.studentPhone || s.contactPhone || '',
                 attended: 0,
+                excused: 0,
                 absent: 0,
                 total: 0,
               });
@@ -2519,12 +2525,16 @@ Start with 'በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ �
             const e = studentMap.get(sId);
             e.total++;
             if (r.status === 'Present' || r.status === 'Late') e.attended++;
+            else if (r.status === 'Excused') e.excused++;
             else if (r.status === 'Absent') e.absent++;
           }
 
           const atRisk = Array.from(studentMap.values())
-            .map((s) => ({ ...s, rate: s.total > 0 ? Math.round((s.attended / s.total) * 100) : 0 }))
-            .filter((s) => s.total >= 2 && s.rate < 75 && s.absent > 0)
+            .map((s) => {
+              const countable = s.attended + s.absent;
+              return { ...s, countable, rate: countable > 0 ? Math.round((s.attended / countable) * 100) : 100 };
+            })
+            .filter((s) => s.countable >= 2 && s.rate < 75 && s.absent > 0)
             .sort((a, b) => a.rate - b.rate || b.absent - a.absent);
 
           let out = `╭──────────────────────────────╮\n`;
@@ -2558,14 +2568,17 @@ Start with 'በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ �
           const parsed = parseGradeAndShift(arg);
           const rawGrade = parsed.grade || arg;
           const gradeRegex = buildBotGradeRegex(rawGrade);
+          const nightRx = /night|ማታ/i;
+          const isNightFilter = parsed.shift === 'night';
+          const isWeekendFilter = parsed.shift === 'weekend' || parsed.shift === 'day';
 
           const studentQuery = gradeRegex
             ? { $or: [{ grade: gradeRegex }, { batch: gradeRegex }] }
             : {};
-          if (parsed.shift === 'night') {
-            studentQuery.shift = { $in: ['night', 'Night', 'የማታ', 'ማታ'] };
-          } else if (parsed.shift === 'weekend' || parsed.shift === 'day') {
-            studentQuery.shift = { $nin: ['night', 'Night', 'የማታ', 'ማታ'] };
+          if (isNightFilter) {
+            studentQuery.shift = nightRx;
+          } else if (isWeekendFilter) {
+            studentQuery.shift = { $not: nightRx };
           }
 
           const students = await Student.find(studentQuery).lean();
@@ -2577,13 +2590,62 @@ Start with 'በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ �
             );
           }
 
-          const studentIds = students.map((s) => s._id);
-          const rawRecords = await Attendance.find({ student: { $in: studentIds } }).lean();
-          const records = deduplicateBotAttendance(rawRecords);
+          // Query valid ClassSessions for this grade & shift (prevents deleted/cancelled/wrong-shift sessions inflating counts!)
+          const sessionQuery = {
+            status: { $in: ['closed', 'open', 'completed', 'active'] },
+            ...(gradeRegex
+              ? {
+                  $or: [
+                    { grade: gradeRegex },
+                    { targetGrades: gradeRegex },
+                    {
+                      isCombinedSession: true,
+                      $or: [
+                        { targetGrades: { $exists: false } },
+                        { targetGrades: { $size: 0 } },
+                        { targetGrades: { $regex: /^all$/i } },
+                        { targetGrades: gradeRegex },
+                      ],
+                    },
+                  ],
+                }
+              : {}),
+          };
+          if (isNightFilter) {
+            sessionQuery.$and = [{ $or: [{ shift: nightRx }, { targetShifts: nightRx }] }];
+          } else if (isWeekendFilter) {
+            sessionQuery.$and = [
+              { $or: [{ shift: { $not: nightRx } }, { targetShifts: { $in: ['weekend', 'day', 'all'] } }] },
+            ];
+          }
 
-          const sessionKeys = new Set(
-            records.map((r) => (r.sessionId ? r.sessionId.toString() : r.date ? new Date(r.date).toISOString().split('T')[0] : '')).filter(Boolean)
-          );
+          const studentIds = students.map((s) => s._id);
+          const [validSessions, allRawRecords] = await Promise.all([
+            ClassSession.find(sessionQuery).select('_id sessionDate').lean().catch(() => []),
+            Attendance.find({ student: { $in: studentIds } }).lean(),
+          ]);
+
+          const validSessionIdSet = new Set(validSessions.map((s) => s._id.toString()));
+          const validSessionDateSet = new Set(validSessions.map((s) => s.sessionDate).filter(Boolean));
+
+          // Scope strictly to valid sessions for this grade/shift (plus genuine shift-matched legacy records)
+          const scopedRaw = allRawRecords.filter((r) => {
+            if (r.sessionId) {
+              return validSessionIdSet.has(r.sessionId.toString());
+            }
+            if (isNightFilter) return nightRx.test(String(r.shift || ''));
+            if (isWeekendFilter) return !nightRx.test(String(r.shift || ''));
+            return true;
+          });
+          const records = deduplicateBotAttendance(scopedRaw);
+
+          const sessionKeys = new Set(validSessionIdSet);
+          records.forEach((r) => {
+            if (!r.sessionId && r.date) {
+              const dKey = new Date(new Date(r.date).getTime() + 3 * 60 * 60 * 1000).toISOString().split('T')[0];
+              if (dKey && !validSessionDateSet.has(dKey)) sessionKeys.add(`legacy_${dKey}`);
+            }
+          });
           const totalSessions = sessionKeys.size;
 
           const present = records.filter((r) => r.status === 'Present').length;
@@ -2591,29 +2653,31 @@ Start with 'በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ �
           const excused = records.filter((r) => r.status === 'Excused').length;
           const absent = records.filter((r) => r.status === 'Absent').length;
           const attended = present + late;
-          const totalRec = records.length;
-          const avgRate = totalRec > 0 ? Math.round((attended / totalRec) * 100) : 0;
+          const countableAll = present + late + absent;
+          const avgRate = countableAll > 0 ? Math.round((attended / countableAll) * 100) : (records.length > 0 ? 100 : 0);
 
-          // Find top at-risk students in this grade
+          // Find top at-risk students in this grade (Excused leave does not penalize %)
           const byStu = new Map();
           records.forEach((r) => {
             const id = r.student?.toString();
             if (!id) return;
-            if (!byStu.has(id)) byStu.set(id, { att: 0, tot: 0, abs: 0 });
+            if (!byStu.has(id)) byStu.set(id, { att: 0, exc: 0, abs: 0, tot: 0 });
             const e = byStu.get(id);
             e.tot++;
             if (r.status === 'Present' || r.status === 'Late') e.att++;
+            else if (r.status === 'Excused') e.exc++;
             else if (r.status === 'Absent') e.abs++;
           });
           const riskList = students
             .map((s) => {
-              const st = byStu.get(s._id.toString()) || { att: 0, tot: 0, abs: 0 };
-              const r = st.tot > 0 ? Math.round((st.att / st.tot) * 100) : 100;
+              const st = byStu.get(s._id.toString()) || { att: 0, exc: 0, abs: 0, tot: 0 };
+              const stuCountable = st.att + st.abs;
+              const r = stuCountable > 0 ? Math.round((st.att / stuCountable) * 100) : 100;
               return {
                 name: [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' '),
                 rate: r,
                 abs: st.abs,
-                tot: st.tot,
+                tot: stuCountable,
               };
             })
             .filter((s) => s.tot > 0 && s.rate < 75 && s.abs > 0)
@@ -2659,9 +2723,10 @@ Start with 'በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ �
         const [rawRecords, todaySessions] = await Promise.all([
           Attendance.find({ date: { $gte: startDate, $lte: endDate } })
             .populate('student', 'grade batch')
+            .populate('sessionId', 'status sessionDate')
             .lean(),
           mode === 'today'
-            ? ClassSession.find({ sessionDate: todayStr })
+            ? ClassSession.find({ sessionDate: todayStr, status: { $ne: 'cancelled' } })
                 .populate('createdBy', 'fullName')
                 .sort({ startTime: 1 })
                 .lean()
@@ -2676,7 +2741,8 @@ Start with 'በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ �
         const absent = records.filter((r) => r.status === 'Absent').length;
         const total = records.length;
         const attended = present + late;
-        const rate = total > 0 ? Math.round((attended / total) * 100) : 0;
+        const countablePeriod = present + late + absent;
+        const rate = countablePeriod > 0 ? Math.round((attended / countablePeriod) * 100) : (total > 0 ? 100 : 0);
 
         // Grade breakdown
         const gradeStats = new Map();
@@ -2726,7 +2792,8 @@ Start with 'በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ �
             .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }))
             .slice(0, 12)
             .forEach(([gName, st]) => {
-              const gRate = st.tot > 0 ? Math.round((st.att / st.tot) * 100) : 0;
+              const gCountable = st.att + st.abs;
+              const gRate = gCountable > 0 ? Math.round((st.att / gCountable) * 100) : (st.tot > 0 ? 100 : 0);
               out += `• *${gName}* — *${gRate}%* (✅${st.att} • ❌${st.abs}${st.exc ? ` • 🔵${st.exc}` : ''})\n`;
             });
         } else {
@@ -2761,7 +2828,7 @@ Start with 'በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ �
 
         const rawRecords = await Attendance.find({ date: { $gte: startDate, $lte: endDate } })
           .populate('student', 'firstName middleName lastName studentId grade batch shift studentPhone contactPhone')
-          .populate('sessionId', 'title')
+          .populate('sessionId', 'title status sessionDate')
           .sort({ date: -1, grade: 1 })
           .lean();
 
