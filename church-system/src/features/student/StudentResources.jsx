@@ -2,7 +2,17 @@
 
 // src/features/student/StudentResources.jsx
 import React, { useState, useEffect, useMemo } from 'react';
-import { Search, Download, ExternalLink, BookOpen } from 'lucide-react';
+import {
+  Search,
+  Download,
+  ExternalLink,
+  BookOpen,
+  Eye,
+  X,
+  Music,
+  Maximize2,
+  Minimize2,
+} from 'lucide-react';
 import { apiFetch } from '../../api/apiClient';
 import { formatEthiopianDate } from '../../utils/ethiopianDate';
 import { formatGradeAmharic } from '../../constants/registrationOptions';
@@ -20,15 +30,123 @@ const TYPE_ICONS = {
   Other: '📦',
 };
 
+const getYouTubeEmbedUrl = (url) => {
+  if (!url) return null;
+  try {
+    const u = new URL(url);
+    const host = u.hostname.replace(/^www\./, '').toLowerCase();
+    if (host === 'youtu.be') {
+      const id = u.pathname.replace(/^\//, '').split('/')[0];
+      return id ? `https://www.youtube.com/embed/${id}` : null;
+    }
+    if (host === 'youtube.com' || host === 'm.youtube.com') {
+      if (u.pathname.startsWith('/embed/')) return url;
+      if (u.pathname.startsWith('/shorts/')) {
+        const id = u.pathname.split('/')[2];
+        return id ? `https://www.youtube.com/embed/${id}` : null;
+      }
+      const id = u.searchParams.get('v');
+      return id ? `https://www.youtube.com/embed/${id}` : null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+};
+
+const getGoogleDrivePreviewUrl = (url) => {
+  if (!url) return null;
+  const fileMatch = String(url).match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
+  if (fileMatch) return `https://drive.google.com/file/d/${fileMatch[1]}/preview`;
+  const openMatch = String(url).match(/drive\.google\.com\/open\?id=([a-zA-Z0-9_-]+)/);
+  if (openMatch) return `https://drive.google.com/file/d/${openMatch[1]}/preview`;
+  const docsMatch = String(url).match(/docs\.google\.com\/(document|presentation|spreadsheets)\/d\/([a-zA-Z0-9_-]+)/);
+  if (docsMatch) return `https://docs.google.com/${docsMatch[1]}/d/${docsMatch[2]}/preview`;
+  return null;
+};
+
+const resolvePublicUrl = (url) => {
+  const clean = String(url || '').trim();
+  if (!clean) return '';
+  if (/^https?:\/\//i.test(clean)) return clean;
+  if (typeof window !== 'undefined' && clean.startsWith('/')) {
+    const origin = window.location.origin || '';
+    if (origin && !/localhost|127\.0\.0\.1/i.test(origin)) {
+      return `${origin}${clean}`;
+    }
+  }
+  return clean;
+};
+
+const isMobileBrowser = () => {
+  if (typeof navigator === 'undefined') return false;
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+};
+
+const detectViewerMode = (resource, url) => {
+  const cleanUrl = String(url || '').trim();
+  const publicUrl = resolvePublicUrl(cleanUrl);
+  const pathOnly = cleanUrl.split('?')[0].split('#')[0].toLowerCase();
+  const rType = String(resource?.resourceType || '');
+
+  const ytEmbed = getYouTubeEmbedUrl(cleanUrl);
+  if (ytEmbed) return { kind: 'youtube', src: ytEmbed };
+
+  const gdrivePreview = getGoogleDrivePreviewUrl(cleanUrl);
+  if (gdrivePreview) return { kind: 'iframe', src: gdrivePreview };
+
+  if (rType === 'Image' || /\.(png|jpe?g|gif|webp|svg)$/.test(pathOnly)) {
+    return { kind: 'image', src: cleanUrl };
+  }
+  if (rType === 'Audio' || /\.(mp3|m4a|wav|ogg|aac)$/.test(pathOnly)) {
+    return { kind: 'audio', src: cleanUrl };
+  }
+  if (rType === 'Video' || /\.(mp4|webm|mov|m4v)$/.test(pathOnly)) {
+    return { kind: 'video', src: cleanUrl };
+  }
+  if (/\.(docx?|pptx?|xlsx?)$/.test(pathOnly) && /^https?:\/\//i.test(publicUrl)) {
+    return {
+      kind: 'iframe',
+      src: `https://docs.google.com/gview?url=${encodeURIComponent(publicUrl)}&embedded=true`,
+    };
+  }
+  if (rType === 'PDF' || rType === 'Book' || /\.pdf$/.test(pathOnly)) {
+    const isPublicHttp = /^https?:\/\//i.test(publicUrl);
+    const isCloudinaryRaw = /res\.cloudinary\.com\/.+\/raw\/upload\//i.test(publicUrl);
+    if (isPublicHttp && (isCloudinaryRaw || isMobileBrowser())) {
+      return {
+        kind: 'pdf',
+        src: `https://docs.google.com/gview?url=${encodeURIComponent(publicUrl)}&embedded=true`,
+      };
+    }
+    return { kind: 'pdf', src: cleanUrl };
+  }
+  return { kind: 'iframe', src: cleanUrl };
+};
+
 const StudentResources = () => {
   const [resources, setResources] = useState([]);
   const [loading, setLoading] = useState(true);
   const [category, setCategory] = useState('all'); // 'all' | 'docs' | 'media' | 'links'
   const [searchTerm, setSearchTerm] = useState('');
+  const [viewer, setViewer] = useState(null); // { resource, url, mode }
+  const [isExpanded, setIsExpanded] = useState(false);
 
   useEffect(() => {
     fetchResources();
   }, []);
+
+  useEffect(() => {
+    if (!viewer) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setViewer(null);
+        setIsExpanded(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [viewer]);
 
   const fetchResources = async () => {
     try {
@@ -42,6 +160,13 @@ const StudentResources = () => {
     } finally {
       setLoading(false);
     }
+  };
+
+  const openInPageViewer = (resource, url) => {
+    if (!url) return;
+    const mode = detectViewerMode(resource, url);
+    setIsExpanded(false);
+    setViewer({ resource, url, mode });
   };
 
   const filtered = useMemo(() => {
@@ -75,7 +200,7 @@ const StudentResources = () => {
             📚 የመማሪያ ማቴሪያሎች
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            ለክፍልዎ የተመደቡ የፒዲኤፍ መጻሕፍት፣ ማስታወሻዎች፣ የድምፅና የቪዲዮ ትምህርቶች
+            ለክፍልዎ የተመደቡ የፒዲኤፍ መጻሕፍት፣ ማስታወሻዎች፣ የድምፅና የቪዲዮ ትምህርቶች — ሳይወጡ እዚህው ይመልከቱ
           </p>
         </div>
         <Badge variant="gold" size="sm">
@@ -135,6 +260,7 @@ const StudentResources = () => {
               : r.targetGrade
               ? [r.targetGrade]
               : [];
+            const primaryUrl = r.fileUrl || r.externalLink;
             return (
               <Card
                 key={r._id}
@@ -175,25 +301,34 @@ const StudentResources = () => {
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-                  <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {primaryUrl && (
+                      <button
+                        type="button"
+                        onClick={() => openInPageViewer(r, primaryUrl)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1657b8] hover:bg-[#124796] text-white text-xs font-bold transition-colors cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" /> እዚህው ክፈት (Open)
+                      </button>
+                    )}
+                    {r.fileUrl && r.externalLink && (
+                      <button
+                        type="button"
+                        onClick={() => openInPageViewer(r, r.externalLink)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" /> ሊንክ ተመልከት
+                      </button>
+                    )}
                     {r.fileUrl && (
                       <a
                         href={r.fileUrl}
+                        download={r.fileName || undefined}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1657b8] hover:bg-[#124796] text-white text-xs font-bold transition-colors"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold transition-colors"
                       >
-                        <Download className="w-3.5 h-3.5" /> አውርድ / ክፈት
-                      </a>
-                    )}
-                    {r.externalLink && (
-                      <a
-                        href={r.externalLink}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" /> ተመልከት
+                        <Download className="w-3.5 h-3.5" /> አውርድ
                       </a>
                     )}
                   </div>
@@ -204,6 +339,165 @@ const StudentResources = () => {
               </Card>
             );
           })}
+        </div>
+      )}
+
+      {/* In-Page Material Viewer Modal (students read/watch/listen without leaving the page) */}
+      {viewer && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/75 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setViewer(null);
+              setIsExpanded(false);
+            }
+          }}
+        >
+          <div
+            className={`bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden transition-all ${
+              isExpanded
+                ? 'w-full h-[96vh] max-w-none'
+                : 'w-full max-w-5xl max-h-[92vh]'
+            }`}
+          >
+            {/* Viewer Header */}
+            <div className="flex items-center justify-between gap-3 px-4 sm:px-5 py-3 bg-gradient-to-r from-[#0f3470] to-[#1657b8] text-white shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="text-xl shrink-0">
+                  {TYPE_ICONS[viewer.resource?.resourceType] || '📄'}
+                </span>
+                <div className="min-w-0">
+                  <h3 className="font-bold text-sm sm:text-base truncate">
+                    {viewer.resource?.title}
+                  </h3>
+                  {viewer.resource?.description && (
+                    <p className="text-[11px] text-blue-100 truncate">
+                      {viewer.resource.description}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <a
+                  href={viewer.url}
+                  download={viewer.resource?.fileName || undefined}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold transition-colors"
+                  title="አውርድ / በአዲስ መስኮት ክፈት"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">አውርድ</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setIsExpanded((v) => !v)}
+                  className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer hidden sm:inline-flex"
+                  title={isExpanded ? 'አሳንስ' : 'ሙሉ ስክሪን'}
+                >
+                  {isExpanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setViewer(null);
+                    setIsExpanded(false);
+                  }}
+                  className="p-1.5 rounded-lg bg-white/15 hover:bg-rose-500 text-white transition-colors cursor-pointer"
+                  aria-label="Close Viewer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Viewer Content Area */}
+            <div className="flex-1 overflow-auto bg-slate-100 dark:bg-slate-950 flex flex-col">
+              {viewer.mode.kind === 'youtube' && (
+                <div className="w-full flex-1 flex items-center justify-center p-3 sm:p-5 bg-black">
+                  <div className="w-full max-w-4xl aspect-video rounded-xl overflow-hidden shadow-lg">
+                    <iframe
+                      src={viewer.mode.src}
+                      title={viewer.resource?.title || 'YouTube Video'}
+                      className="w-full h-full border-0"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      allowFullScreen
+                    />
+                  </div>
+                </div>
+              )}
+
+              {viewer.mode.kind === 'video' && (
+                <div className="w-full flex-1 flex items-center justify-center p-3 sm:p-5 bg-black">
+                  <video
+                    src={viewer.mode.src}
+                    controls
+                    playsInline
+                    className="w-full max-h-[76vh] rounded-xl bg-black"
+                  >
+                    ቪዲዮውን ማጫወት አልተቻለም።
+                  </video>
+                </div>
+              )}
+
+              {viewer.mode.kind === 'audio' && (
+                <div className="w-full flex-1 flex items-center justify-center p-6 sm:p-10">
+                  <div className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-md text-center space-y-4">
+                    <div className="w-16 h-16 rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-[#1657b8] dark:text-blue-400 flex items-center justify-center mx-auto">
+                      <Music className="w-8 h-8" />
+                    </div>
+                    <div>
+                      <h4 className="font-bold text-base text-slate-900 dark:text-white">
+                        {viewer.resource?.title}
+                      </h4>
+                      {viewer.resource?.description && (
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                          {viewer.resource.description}
+                        </p>
+                      )}
+                    </div>
+                    <audio src={viewer.mode.src} controls className="w-full">
+                      ድምፁን ማጫወት አልተቻለም።
+                    </audio>
+                  </div>
+                </div>
+              )}
+
+              {viewer.mode.kind === 'image' && (
+                <div className="w-full flex-1 flex items-center justify-center p-4">
+                  <img
+                    src={viewer.mode.src}
+                    alt={viewer.resource?.title || 'Material'}
+                    className="max-w-full max-h-[78vh] rounded-xl shadow-md object-contain"
+                  />
+                </div>
+              )}
+
+              {(viewer.mode.kind === 'pdf' || viewer.mode.kind === 'iframe') && (
+                <div className="w-full flex-1 flex flex-col min-h-[72vh]">
+                  <iframe
+                    src={viewer.mode.src}
+                    title={viewer.resource?.title || 'Material Preview'}
+                    className="w-full flex-1 border-0 bg-white min-h-[72vh]"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Subtle Footer Fallback */}
+            <div className="px-4 py-2 bg-slate-50 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+              <span>📅 {formatEthiopianDate(viewer.resource?.uploadDate || viewer.resource?.createdAt)}</span>
+              <a
+                href={viewer.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-[#1657b8] dark:text-blue-400 hover:underline"
+              >
+                <ExternalLink className="w-3 h-3" /> ካልታየ በአዲስ መስኮት ክፈት
+              </a>
+            </div>
+          </div>
         </div>
       )}
     </div>
