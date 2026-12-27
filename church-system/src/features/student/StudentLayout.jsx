@@ -19,6 +19,7 @@ import {
   CheckCircle2,
   Loader2,
   FileText,
+  ClipboardCheck,
 } from 'lucide-react';
 import { QRCodeCanvas, QRCodeSVG } from 'qrcode.react';
 import useAuthStore from '../../store/authStore';
@@ -369,6 +370,7 @@ const StudentLayout = ({ children, onLogout }) => {
     { label: t('home', 'መነሻ'), path: '/dashboard', icon: <Home className="w-4 h-4" />, end: true },
     { label: t('academic', 'አካዳሚክ'), path: '/dashboard/courses', icon: <BookOpen className="w-4 h-4" /> },
     { label: isAmharic ? 'ማቴሪያሎች' : 'Resources', path: '/dashboard/resources', icon: <FileText className="w-4 h-4" /> },
+    { label: isAmharic ? 'ፈተናዎች' : 'Exams', path: '/dashboard/exams', icon: <ClipboardCheck className="w-4 h-4" /> },
     { label: t('attendanceAndGrades', 'ተገኝነትና ውጤት'), path: '/dashboard/attendance', icon: <CalendarCheck className="w-4 h-4" /> },
     { label: isAmharic ? 'አናሊቲክስ' : 'Analytics', path: '/dashboard/analytics', icon: <Sparkles className="w-4 h-4 text-amber-400" /> },
     { label: t('announcements', 'ማስታወቂያዎች'), path: '/dashboard/announcements', icon: <Bell className="w-4 h-4" /> },
@@ -483,6 +485,30 @@ const StudentLayout = ({ children, onLogout }) => {
             )
           ))}
         </nav>
+
+        {/* Mobile Quick-Access Pills (Resources, Exams, Announcements) */}
+        <div className="flex md:hidden items-center gap-2 overflow-x-auto no-scrollbar scrollbar-none pb-0.5">
+          {[
+            { label: isAmharic ? '📝 ፈተናዎች' : '📝 Exams', path: '/dashboard/exams' },
+            { label: isAmharic ? '📚 ማቴሪያሎች' : '📚 Resources', path: '/dashboard/resources' },
+            { label: isAmharic ? '🔔 ማስታወቂያዎች' : '🔔 Announcements', path: '/dashboard/announcements' },
+          ].map((item) => (
+            <NavLink
+              key={item.path}
+              to={item.path}
+              onClick={handleTabClick}
+              className={({ isActive }) =>
+                `px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap border transition-all ${
+                  isActive
+                    ? 'bg-[#1e3a8a] text-white border-[#1e3a8a] shadow-xs'
+                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800'
+                }`
+              }
+            >
+              {item.label}
+            </NavLink>
+          ))}
+        </div>
 
         {/* Dynamic Outlet / Main Body */}
         <main className="w-full">
