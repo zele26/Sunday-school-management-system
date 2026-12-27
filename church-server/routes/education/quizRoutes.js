@@ -76,6 +76,19 @@ const getCourseGradesList = (courseObj) => {
   return Array.from(new Set(raw.filter(Boolean)));
 };
 
+const getQuizScheduleStatus = (quiz) => {
+  const now = Date.now();
+  if (quiz?.startDate) {
+    const startMs = new Date(quiz.startDate).getTime();
+    if (!Number.isNaN(startMs) && now < startMs) return 'upcoming';
+  }
+  if (quiz?.endDate) {
+    const endMs = new Date(quiz.endDate).getTime();
+    if (!Number.isNaN(endMs) && now > endMs) return 'closed';
+  }
+  return 'open';
+};
+
 const isStudentEligibleForQuiz = (quiz, student) => {
   if (!quiz || !student) return false;
   if (!quiz.published) return false;
@@ -632,31 +645,41 @@ router.get('/', async (req, res) => {
             return (cur.percentage ?? cur.totalScore) > (best.percentage ?? best.totalScore) ? cur : best;
           }, null);
           const maxAttempts = Math.max(1, Number(q.maxAttempts) || 1);
+          const scheduleStatus = getQuizScheduleStatus(q);
+          const remainingAttempts = Math.max(0, maxAttempts - attempts.length);
 
           return {
             ...q.toObject(),
             questionCount: stats.questionCount,
             totalPoints: stats.totalPoints,
             myAttempts: attempts.length,
-            canTake: stats.questionCount > 0 && attempts.length < maxAttempts,
+            maxAttempts,
+            remainingAttempts,
+            scheduleStatus,
+            canTake: stats.questionCount > 0 && remainingAttempts > 0 && scheduleStatus === 'open',
             latestResult: latestResult
               ? {
                   _id: latestResult._id,
+                  attemptNumber: latestResult.attemptNumber || attempts.length,
                   totalScore: latestResult.totalScore,
                   maxPossibleScore: latestResult.maxPossibleScore || stats.totalPoints,
                   percentage: latestResult.percentage,
                   passed: latestResult.passed,
                   needsManualGrading: latestResult.needsManualGrading,
+                  timeSpentSeconds: latestResult.timeSpentSeconds || 0,
                   submittedAt: latestResult.submittedAt,
                 }
               : null,
             bestResult: bestResult
               ? {
                   _id: bestResult._id,
+                  attemptNumber: bestResult.attemptNumber || 1,
                   totalScore: bestResult.totalScore,
                   maxPossibleScore: bestResult.maxPossibleScore || stats.totalPoints,
                   percentage: bestResult.percentage,
                   passed: bestResult.passed,
+                  timeSpentSeconds: bestResult.timeSpentSeconds || 0,
+                  submittedAt: bestResult.submittedAt,
                 }
               : null,
           };
@@ -754,6 +777,14 @@ router.get('/:quizId/take', async (req, res) => {
 
     if (!isStudentEligibleForQuiz(quiz, student)) {
       return res.status(403).json({ message: 'ይህ ፈተና ለእርስዎ ክፍል አልተመደበም (You are not eligible for this exam)' });
+    }
+
+    const scheduleStatus = getQuizScheduleStatus(quiz);
+    if (scheduleStatus === 'upcoming') {
+      return res.status(400).json({ message: 'ይህ ፈተና ገና አልተከፈተም (This exam has not started yet)' });
+    }
+    if (scheduleStatus === 'closed') {
+      return res.status(400).json({ message: 'የዚህ ፈተና የመውሰጃ ጊዜ አልቋል (This exam has closed)' });
     }
 
     const attemptsUsed = await ExamResult.countDocuments({ quiz: quiz._id, student: student._id });
@@ -873,6 +904,9 @@ router.post('/:quizId/submit', async (req, res) => {
     const passingMark = Number(quiz.passingMark ?? 50);
     const passed = percentage >= passingMark;
 
+    const attemptNumber = attemptsUsed + 1;
+    const remainingAttempts = Math.max(0, maxAttempts - attemptNumber);
+
     const result = await ExamResult.create({
       quiz: quiz._id,
       student: student._id,
@@ -881,18 +915,24 @@ router.post('/:quizId/submit', async (req, res) => {
       maxPossibleScore,
       percentage,
       passed,
-      attemptNumber: attemptsUsed + 1,
+      attemptNumber,
       timeSpentSeconds,
       needsManualGrading,
     });
 
     res.json({
       success: true,
+      quizTitle: quiz.title,
       totalScore,
       maxPossibleScore,
       percentage,
       passingMark,
       passed,
+      attemptNumber,
+      maxAttempts,
+      remainingAttempts,
+      canRetake: remainingAttempts > 0 && getQuizScheduleStatus(quiz) === 'open',
+      timeSpentSeconds,
       needsManualGrading,
       showAnswersAfterSubmit: quiz.showAnswersAfterSubmit !== false,
       result,
@@ -904,20 +944,27 @@ router.post('/:quizId/submit', async (req, res) => {
   }
 });
 
-// ---------- Student: review own latest result for a quiz ----------
+// ---------- Student: review own result(s) for a quiz (supports ?attemptId=) ----------
 router.get('/:quizId/my-result', async (req, res) => {
   try {
     const student = await resolveStudentForUser(req.user);
     if (!student) return res.status(403).json({ message: 'Student not found' });
 
-    const quiz = await Quiz.findById(req.params.quizId);
+    const quiz = await Quiz.findById(req.params.quizId).populate('course', 'name grade grades');
     if (!quiz) return res.status(404).json({ message: 'Exam not found' });
 
-    const result = await ExamResult.findOne({ quiz: quiz._id, student: student._id })
+    const allAttempts = await ExamResult.find({ quiz: quiz._id, student: student._id })
       .sort({ submittedAt: -1 })
       .populate('answers.question');
 
-    if (!result) return res.status(404).json({ message: 'Result not found' });
+    if (!allAttempts || allAttempts.length === 0) {
+      return res.status(404).json({ message: 'Result not found' });
+    }
+
+    const requestedAttemptId = req.query.attemptId ? String(req.query.attemptId).trim() : '';
+    const result =
+      (requestedAttemptId && allAttempts.find((a) => String(a._id) === requestedAttemptId)) ||
+      allAttempts[0];
 
     const showAnswers = quiz.showAnswersAfterSubmit !== false;
     const review = (result.answers || []).map((a) => {
@@ -936,22 +983,42 @@ router.get('/:quizId/my-result', async (req, res) => {
       };
     });
 
+    const maxAttempts = Math.max(1, Number(quiz.maxAttempts) || 1);
+    const remainingAttempts = Math.max(0, maxAttempts - allAttempts.length);
+
     res.json({
       quiz: {
         _id: quiz._id,
         title: quiz.title,
         description: quiz.description,
         quizType: quiz.quizType,
+        course: quiz.course,
         passingMark: quiz.passingMark,
+        maxAttempts,
         showAnswersAfterSubmit: showAnswers,
       },
+      resultId: result._id,
+      attemptNumber: result.attemptNumber || allAttempts.length,
       totalScore: result.totalScore,
       maxPossibleScore: result.maxPossibleScore || review.reduce((s, r) => s + (r.points || 1), 0),
       percentage: result.percentage,
       passed: result.passed,
       needsManualGrading: result.needsManualGrading,
       submittedAt: result.submittedAt,
-      timeSpentSeconds: result.timeSpentSeconds,
+      timeSpentSeconds: result.timeSpentSeconds || 0,
+      remainingAttempts,
+      canRetake: remainingAttempts > 0 && getQuizScheduleStatus(quiz) === 'open',
+      attempts: allAttempts.map((a, i) => ({
+        _id: a._id,
+        attemptNumber: a.attemptNumber || (allAttempts.length - i),
+        totalScore: a.totalScore,
+        maxPossibleScore: a.maxPossibleScore || review.reduce((s, r) => s + (r.points || 1), 0),
+        percentage: a.percentage,
+        passed: a.passed,
+        timeSpentSeconds: a.timeSpentSeconds || 0,
+        needsManualGrading: a.needsManualGrading,
+        submittedAt: a.submittedAt,
+      })),
       review,
     });
   } catch (err) {
