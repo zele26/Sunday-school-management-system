@@ -7,6 +7,7 @@ const Attendance = require('../../models/education/Attendance');
 const ClassSession = require('../../models/education/ClassSession');
 const Lesson = require('../../models/education/Lesson');
 const ExamResult = require('../../models/education/ExamResult');
+const PeriodicAttendanceReport = require('../../models/PeriodicAttendanceReport');
 
 // All routes require a valid token
 router.use(protect);
@@ -303,6 +304,33 @@ router.get('/exam-results/:resultId', async (req, res) => {
     res.json(result);
   } catch (err) {
     res.status(500).json({ message: err.message });
+  }
+});
+
+// ---------- My Published Monthly & Quarterly Attendance Reports ----------
+router.get('/periodic-reports', async (req, res) => {
+  try {
+    const reports = await PeriodicAttendanceReport.find({ student: req.student._id })
+      .sort({ endDate: -1, updatedAt: -1 })
+      .limit(12)
+      .lean();
+    res.json({ success: true, reports });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+router.patch('/periodic-reports/:reportId/read', async (req, res) => {
+  try {
+    const updated = await PeriodicAttendanceReport.findOneAndUpdate(
+      { _id: req.params.reportId, student: req.student._id },
+      { $set: { readAt: new Date() } },
+      { new: true }
+    ).lean();
+    if (!updated) return res.status(404).json({ success: false, message: 'Report not found' });
+    res.json({ success: true, report: updated });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
   }
 });
 
