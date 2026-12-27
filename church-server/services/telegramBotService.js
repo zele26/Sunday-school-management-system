@@ -57,16 +57,21 @@ const normalizePhoneDigits = (phone) => {
 };
 
 /**
- * Get configured WebApp URL (falls back to production Vercel portal in production)
+ * Get configured WebApp URL (defaults to live Contabo DuckDNS portal in production)
  */
 const getWebAppUrl = () => {
-  const defaultProdUrl = 'https://teklesawiros-senbet-timhrt-bet-system.vercel.app';
-  const base =
+  const defaultProdUrl = 'https://teklesawiros-senbet-timhrt-bet-system.duckdns.org';
+  const raw =
     process.env.TELEGRAM_WEBAPP_URL ||
     process.env.FRONTEND_URL ||
     process.env.CLIENT_URL ||
     (process.env.NODE_ENV === 'production' ? defaultProdUrl : 'http://localhost:3000');
-  return base.replace(/\/+$/, '');
+  const cleaned = String(raw).trim().replace(/\/+$/, '');
+  // Never fall back to a deleted legacy Vercel deployment URL
+  if (cleaned.includes('.vercel.app')) {
+    return defaultProdUrl;
+  }
+  return cleaned;
 };
 
 /**
@@ -732,9 +737,10 @@ const initTelegramBot = async () => {
         { command: 'start', description: 'የቴሌግራም ቦት መነሻ ገጽ (Start & Main Menu)' },
         { command: 'register', description: 'አዲስ የተማሪ ምዝገባ (New Student Registration)' },
         { command: 'profile', description: 'የተማሪ መረጃ እና ዲጂታል QR ባጅ (Student Profile & Badge)' },
-        { command: 'quiz', description: 'ሳምንታዊ የመጽሐፍ ቅዱስና የትምህርት ፈተና (Weekly Quiz)' },
+        { command: 'quiz', description: 'በAI የታገዘ ሳምንታዊ ፈተና (AI Weekly Practice Quiz)' },
         { command: 'mezmur', description: 'መንፈሳዊ መዝሙራትና የድምፅ ትምህርቶች (Audio Mezmurs & Sermons)' },
-        { command: 'ask', description: 'የመንፈሳዊ ትምህርት ረዳት (Spiritual AI Q&A Assistant)' },
+        { command: 'ask', description: 'የመንፈሳዊና የፖርታል AI ረዳት (Spiritual & Portal AI Guide)' },
+        { command: 'sendquiz', description: 'ለክፍል ግሩፕ የAI ሳምንታዊ ፈተና ላክ — ለመምህራን (Admin)' },
         { command: 'checkin', description: 'የመምህራን የተማሪ ክትትል መመዝገቢያ (Teacher Roll-Call Check-in)' },
         { command: 'report', description: 'የተገኝነት ሪፖርት — ለመምህራንና አስተዳዳሪዎች (Attendance Reports)' },
         { command: 'absentees', description: 'የዛሬ ያልተገኙ ተማሪዎች ዝርዝር (Today Absentees)' },
@@ -2027,41 +2033,287 @@ const initTelegramBot = async () => {
       },
     ];
 
-    const handleQuiz = async (chatId) => {
+    // Track recently sent quiz questions per chat so students don't get repeats
+    const recentQuizPromptsByChat = new Map();
+    const recordRecentQuizPrompt = (chatId, promptText) => {
+      const key = String(chatId);
+      const list = recentQuizPromptsByChat.get(key) || [];
+      list.unshift(String(promptText || '').slice(0, 120));
+      recentQuizPromptsByChat.set(key, list.slice(0, 10));
+      if (recentQuizPromptsByChat.size > 500) {
+        const firstKey = recentQuizPromptsByChat.keys().next().value;
+        recentQuizPromptsByChat.delete(firstKey);
+      }
+    };
+
+    const QUIZ_TOPIC_LABELS = {
+      general: 'አጠቃላይ የሰንበት ትምህርት ቤት ሥርዓተ ትምህርት (General Orthodox Curriculum)',
+      bible: 'መጽሐፍ ቅዱስ ጥናት (81 Books Ethiopian Orthodox Bible)',
+      dogma: 'ትምህርተ ሃይማኖት (Orthodox Tewahdo Dogma & Faith)',
+      history: 'የቤተክርስቲያን ታሪክ (Ethiopian Orthodox Church History & Saints)',
+      sacraments: 'ሰባቱ ምስጢራተ ቤተክርስቲያን እና አጽዋማት (Sacraments, Liturgy & Fasting)',
+    };
+
+    const generateAIQuizQuestion = async ({ gradeLabel = '', topic = 'general', customTopic = '', recentQuestions = [] } = {}) => {
+      const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+      if (!apiKey) return null;
+
+      const {
+        loadResourcePart,
+        findApprovedResourcesForScope,
+        cleanupGeminiUploadedFiles,
+      } = require('./aiExamGeneratorService');
+
+      const topicDesc = customTopic
+        ? customTopic
+        : QUIZ_TOPIC_LABELS[topic] || QUIZ_TOPIC_LABELS.general;
+
+      const gradeNumMatch = String(gradeLabel || '').match(/\d+/);
+      const gradeNum = gradeNumMatch ? parseInt(gradeNumMatch[0], 10) : null;
+      const difficultyHint =
+        gradeNum && gradeNum <= 6
+          ? `Grade ${gradeNum} (elementary Sunday School level — clear, joyful, foundational question)`
+          : gradeNum
+          ? `Grade ${gradeNum} (intermediate/advanced Sunday School level — thoughtful, accurate Orthodox teaching)`
+          : 'General Sunday School level (clear, educational, spiritually enriching)';
+
+      // Read uploaded study resources (PDF, DOCX, PPTX, TXT, Audio, Images) for this class directly from VPS disk!
+      const resourceParts = [];
+      const uploadedGeminiNames = [];
+      const usedResourceTitles = [];
+      try {
+        const classResources = await findApprovedResourcesForScope({
+          audience: gradeNum ? 'Grade' : 'All',
+          grades: gradeNum ? [`Grade ${gradeNum}`] : [],
+          limit: 15,
+        });
+
+        // Prioritize resources with actual uploaded files or links, and sample up to 2 randomly so all materials are covered over time
+        if (classResources.length > 0) {
+          const shuffled = [...classResources].sort(() => Math.random() - 0.5);
+          const picked = shuffled.slice(0, 2);
+          let bytesBudget = 12 * 1024 * 1024;
+
+          for (const resDoc of picked) {
+            const loaded = await loadResourcePart(resDoc, bytesBudget, { apiKey, uploadedGeminiNames });
+            bytesBudget = Math.max(0, bytesBudget - loaded.bytesUsed);
+            resourceParts.push(...loaded.parts);
+            if (resDoc.title) usedResourceTitles.push(resDoc.title);
+          }
+        }
+      } catch (resErr) {
+        console.warn('Telegram AI quiz resource load notice:', resErr.message);
+      }
+
+      const avoidBlock =
+        recentQuestions.length > 0
+          ? `\nDo NOT repeat or closely paraphrase any of these recent questions:\n- ${recentQuestions.slice(0, 6).join('\n- ')}`
+          : '';
+
+      const resourceRule =
+        usedResourceTitles.length > 0
+          ? `\n- IMPORTANT: Study material(s) uploaded by the Sunday School teachers are attached below (${usedResourceTitles.join(', ')}). Base the question DIRECTLY on the attached study resource content whenever relevant to the requested topic!`
+          : '';
+
+      const promptText = `You are a devout, scholarly Ethiopian Orthodox Tewahdo Church Sunday School (ሰንበት ትምህርት ቤት) teacher at Teklesawiros Sunday School.
+Generate ONE authentic, engaging multiple-choice practice quiz question in clear Amharic.
+- Topic: ${topicDesc}
+- Student Level: ${difficultyHint}${resourceRule}
+- STRICT Telegram Poll Constraints:
+  * "question": max 220 characters, clear Amharic ending with "?"
+  * "options": EXACTLY 4 distinct, concise Amharic options (each max 80 characters, no A./B. prefixes)
+  * "correctIndex": integer 0, 1, 2, or 3 matching the ONE unambiguously correct option
+  * "explanation": max 175 characters in Amharic briefly teaching why the answer is right (citing scripture or the study resource when relevant)
+- Must be 100% faithful to Ethiopian Orthodox Tewahdo Church canon (81 books, 7 sacraments, 7 fasts, Orthodox saints & liturgy).${avoidBlock}`;
+
+      const modelsToTry = [
+        process.env.GEMINI_MODEL,
+        'gemini-3.5-flash-lite',
+        'gemini-3.5-flash',
+        'gemini-2.5-flash',
+      ].filter(Boolean);
+
+      const responseSchema = {
+        type: 'OBJECT',
+        properties: {
+          question: { type: 'STRING' },
+          options: { type: 'ARRAY', items: { type: 'STRING' } },
+          correctIndex: { type: 'INTEGER' },
+          explanation: { type: 'STRING' },
+        },
+        required: ['question', 'options', 'correctIndex', 'explanation'],
+      };
+
+      try {
+        for (const model of modelsToTry) {
+          try {
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+            const res = await fetch(url, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [{ role: 'user', parts: [{ text: promptText }, ...resourceParts] }],
+                generationConfig: {
+                  temperature: 0.7,
+                  maxOutputTokens: 500,
+                  responseMimeType: 'application/json',
+                  responseSchema,
+                },
+              }),
+            });
+            if (!res.ok) continue;
+
+            const data = await res.json();
+            const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+            if (!rawText) continue;
+
+            let parsed = null;
+            try {
+              parsed = JSON.parse(rawText);
+            } catch {
+              const match = rawText.match(/\{[\s\S]*\}/);
+              if (match) parsed = JSON.parse(match[0]);
+            }
+            if (!parsed || !parsed.question || !Array.isArray(parsed.options)) continue;
+
+            const cleanOptions = parsed.options
+              .map((o) => String(o || '').trim().slice(0, 95))
+              .filter(Boolean);
+            const idx = Number(parsed.correctIndex);
+            if (cleanOptions.length < 2 || Number.isNaN(idx) || idx < 0 || idx >= cleanOptions.length) {
+              continue;
+            }
+
+            return {
+              question: String(parsed.question).trim().slice(0, 285),
+              options: cleanOptions.slice(0, 4),
+              correctIndex: idx,
+              explanation: String(parsed.explanation || 'ተክለ ሳዊሮስ ሰንበት ትምህርት ቤት').trim().slice(0, 195),
+              source: 'ai',
+              sourceTitle: usedResourceTitles[0] || '',
+            };
+          } catch (err) {
+            console.warn(`Telegram AI quiz (${model}) notice:`, err.message);
+          }
+        }
+        return null;
+      } finally {
+        cleanupGeminiUploadedFiles(uploadedGeminiNames, apiKey);
+      }
+    };
+
+    const handleQuiz = async (chatId, { topic = 'general', preferAI = false, customTopic = '' } = {}) => {
       try {
         const student = await findLinkedStudent(chatId).catch(() => null);
+        const recent = recentQuizPromptsByChat.get(String(chatId)) || [];
+        const studentGrade = student?.grade || student?.batch || '';
+        const studentGradeNum = String(studentGrade).match(/\d+/)?.[0] || '';
 
-        // 1. Try fetching published database quiz questions
-        const Quiz = require('../models/education/Quiz');
-        const Question = require('../models/education/Question');
+        let selected = null;
 
-        let dbQuestion = null;
-        try {
-          const query = { published: true };
-          const activeQuizzes = await Quiz.find(query).limit(5).catch(() => []);
-          if (activeQuizzes.length > 0) {
-            const quizIds = activeQuizzes.map((q) => q._id);
-            const questions = await Question.find({ quiz: { $in: quizIds }, type: 'Multiple Choice' }).limit(10).catch(() => []);
-            if (questions.length > 0) {
-              const randomQ = questions[Math.floor(Math.random() * questions.length)];
-              if (randomQ.options && randomQ.options.length >= 2) {
-                const correctIdx = randomQ.options.findIndex(
-                  (opt) => String(opt).trim().toLowerCase() === String(randomQ.correctAnswer).trim().toLowerCase()
-                );
-                if (correctIdx >= 0) {
-                  dbQuestion = {
-                    question: randomQ.text || randomQ.questionText,
-                    options: randomQ.options.slice(0, 10),
-                    correctIndex: correctIdx,
-                    explanation: randomQ.explanation || 'ተክለ ሳዊሮስ ሰንበት ትምህርት ቤት',
-                  };
+        // 1. Unless AI/specific topic was explicitly requested, try unseen grade-matched DB questions first
+        if (!preferAI && topic === 'general' && !customTopic) {
+          try {
+            const Quiz = require('../models/education/Quiz');
+            const Question = require('../models/education/Question');
+            const activeQuizzes = await Quiz.find({ published: true })
+              .populate('course', 'grade grades')
+              .sort({ createdAt: -1 })
+              .limit(15)
+              .lean()
+              .catch(() => []);
+
+            const gradeMatchedQuizzes = activeQuizzes.filter((q) => {
+              if (!studentGradeNum || q.audience === 'All') return true;
+              const grades =
+                q.audience === 'Course'
+                  ? (Array.isArray(q.course?.grades) && q.course.grades.length > 0
+                      ? q.course.grades
+                      : q.course?.grade ? [q.course.grade] : [])
+                  : Array.isArray(q.targetGrades) ? q.targetGrades : [];
+              if (grades.length === 0) return true;
+              return grades.some((g) => String(g).match(/\d+/)?.[0] === studentGradeNum);
+            });
+
+            if (gradeMatchedQuizzes.length > 0) {
+              const quizIds = gradeMatchedQuizzes.map((q) => q._id);
+              const questions = await Question.find({
+                quiz: { $in: quizIds },
+                type: 'Multiple Choice',
+              })
+                .limit(25)
+                .lean()
+                .catch(() => []);
+
+              const unseen = questions.filter((q) => {
+                const txt = String(q.text || q.questionText || '').slice(0, 120);
+                return txt && !recent.includes(txt);
+              });
+
+              if (unseen.length > 0) {
+                const randomQ = unseen[Math.floor(Math.random() * unseen.length)];
+                if (Array.isArray(randomQ.options) && randomQ.options.length >= 2) {
+                  const correctIdx = randomQ.options.findIndex(
+                    (opt) => String(opt).trim().toLowerCase() === String(randomQ.correctAnswer).trim().toLowerCase()
+                  );
+                  if (correctIdx >= 0) {
+                    selected = {
+                      question: randomQ.text || randomQ.questionText,
+                      options: randomQ.options.slice(0, 10),
+                      correctIndex: correctIdx,
+                      explanation: randomQ.explanation || 'ተክለ ሳዊሮስ ሰንበት ትምህርት ቤት',
+                      source: 'db',
+                    };
+                  }
                 }
               }
             }
-          }
-        } catch (e) {}
+          } catch (e) {}
+        }
 
-        const selected = dbQuestion || CURATED_QUIZ_POOL[Math.floor(Math.random() * CURATED_QUIZ_POOL.length)];
+        // 2. Generate a fresh, grade-tailored Ethiopian Orthodox AI practice question!
+        if (!selected) {
+          botInstance.sendChatAction(chatId, 'typing').catch(() => {});
+          selected = await generateAIQuizQuestion({
+            gradeLabel: studentGrade,
+            topic,
+            customTopic,
+            recentQuestions: recent,
+          });
+        }
+
+        // 3. Graceful fallback to curated local pool if AI is unavailable
+        if (!selected) {
+          const unseenCurated = CURATED_QUIZ_POOL.filter(
+            (q) => !recent.includes(String(q.question || '').slice(0, 120))
+          );
+          const pool = unseenCurated.length > 0 ? unseenCurated : CURATED_QUIZ_POOL;
+          selected = { ...pool[Math.floor(Math.random() * pool.length)], source: 'curated' };
+        }
+
+        recordRecentQuizPrompt(chatId, selected.question);
+
+        const sourceBadge =
+          selected.source === 'ai'
+            ? '✨ *በAI የተዘጋጀ ሳምንታዊ ልምምድ ፈተና*'
+            : '📝 *ሳምንታዊ የመጽሐፍ ቅዱስና የሰንበት ት/ቤት ፈተና*';
+
+        const quizKeyboard = {
+          inline_keyboard: [
+            [
+              { text: '✨ በAI አዲስ ጥያቄ', callback_data: 'cmd_quiz_ai' },
+              { text: '🔄 ቀጣይ ጥያቄ', callback_data: 'cmd_next_quiz' },
+            ],
+            [
+              { text: '📖 መጽሐፍ ቅዱስ', callback_data: 'cmd_quiz_bible' },
+              { text: '✝️ ሃይማኖት', callback_data: 'cmd_quiz_dogma' },
+              { text: '📜 ታሪክ', callback_data: 'cmd_quiz_history' },
+            ],
+            [
+              buildPortalInlineButton('🎓 የክፍል ፈተናዎችን በፖርታል ክፈት', '/dashboard/exams'),
+            ],
+          ],
+        };
 
         // Try Telegram native Poll Quiz (with safe Telegram API length limits)
         try {
@@ -2080,17 +2332,18 @@ const initTelegramBot = async () => {
             }
           );
 
-          await safeSendMessage(chatId, '✨ *ሳምንታዊ የመጽሐፍ ቅዱስና የሰንበት ት/ቤት ፈተና*\nመልስዎን በመምረጥ ይሳተፉ! 👇', {
-            parse_mode: 'Markdown',
-            reply_markup: {
-              inline_keyboard: [
-                [
-                  { text: '🔄 ቀጣይ ጥያቄ (Next Question)', callback_data: 'cmd_next_quiz' },
-                  buildPortalInlineButton('🎓 ሁሉንም ፈተናዎች በፖርታል ክፈት', '/dashboard/courses')
-                ]
-              ]
+          const materialLine = selected.sourceTitle
+            ? `\n📚 _ከተጫነው ማቴሪያል፦ ${escapeMd(selected.sourceTitle)}_`
+            : '';
+
+          await safeSendMessage(
+            chatId,
+            `${sourceBadge}${studentGrade ? ` (${escapeMd(studentGrade)})` : ''}${materialLine}\nመልስዎን በመምረጥ ይሳተፉ — ሌላ ርዕስ መሞከርም ይችላሉ! 👇`,
+            {
+              parse_mode: 'Markdown',
+              reply_markup: quizKeyboard,
             }
-          });
+          );
           return;
         } catch (pollErr) {
           console.warn('sendPoll fallback to inline message:', pollErr.message);
@@ -2108,17 +2361,141 @@ const initTelegramBot = async () => {
 
         await safeSendMessage(chatId, qMsg, {
           parse_mode: 'Markdown',
-          reply_markup: {
-            inline_keyboard: [
-              [
-                { text: '🔄 ቀጣይ ጥያቄ (Next Question)', callback_data: 'cmd_next_quiz' },
-                buildPortalInlineButton('🎓 ወደ ፈተና ፖርታል ሂድ', '/dashboard/courses')
-              ]
-            ]
-          }
+          reply_markup: quizKeyboard,
         });
       } catch (err) {
         console.error('Telegram handleQuiz error:', err);
+      }
+    };
+
+    // ---------- 13b. Admin: /sendquiz [grade|all] [optional topic] -> Send AI Weekly Practice Poll to Class Group(s) ----------
+    const handleAdminSendGroupQuiz = async (chatId, argText, msg) => {
+      try {
+        const isGroup = msg.chat?.type === 'group' || msg.chat?.type === 'supergroup';
+        const isAdmin = await isAuthorizedAdmin(chatId, msg.from?.id, msg);
+        if (!isAdmin) {
+          return await safeSendMessage(
+            chatId,
+            '🔒 ይህ ትዕዛዝ (`/sendquiz`) ለአስተዳዳሪዎችና መምህራን ብቻ የተፈቀደ ነው።',
+            { parse_mode: 'Markdown' }
+          );
+        }
+
+        const cleanArg = String(argText || '').trim();
+        let targetGrade = null;
+        let customTopic = '';
+
+        if (!isGroup) {
+          if (!cleanArg) {
+            return await safeSendMessage(
+              chatId,
+              `✨ <b>ለክፍል ግሩፕ የAI ሳምንታዊ ፈተና መላኪያ</b>\n\n` +
+                `አጠቃቀም፦\n` +
+                `• <code>/sendquiz 10</code> — ለ10ኛ ክፍል ግሩፕ አዲስ ጥያቄ ይልካል\n` +
+                `• <code>/sendquiz 9 መጽሐፍ ቅዱስ</code> — በተመረጠ ርዕስ ለ9ኛ ክፍል ይልካል\n` +
+                `• <code>/sendquiz all</code> — ለሁሉም የተገናኙ ክፍል ግሩፖች ይልካል\n\n` +
+                `💡 <i>ወይም በቀጥታ በክፍሉ ግሩፕ ውስጥ <code>/sendquiz</code> ብለው ይላኩ!</i>`,
+              { parse_mode: 'HTML' }
+            );
+          }
+
+          const firstToken = cleanArg.split(/\s+/)[0];
+          const rest = cleanArg.slice(firstToken.length).trim();
+          if (/^all$/i.test(firstToken) || firstToken === 'ሁሉም') {
+            targetGrade = 'all';
+            customTopic = rest;
+          } else {
+            const numMatch = firstToken.match(/\d+/);
+            if (numMatch) {
+              targetGrade = `Grade ${parseInt(numMatch[0], 10)}`;
+              customTopic = rest;
+            } else {
+              targetGrade = 'all';
+              customTopic = cleanArg;
+            }
+          }
+        } else {
+          customTopic = cleanArg;
+        }
+
+        botInstance.sendChatAction(chatId, 'typing').catch(() => {});
+
+        // Resolve destination group(s)
+        let targetGroups = [];
+        if (isGroup) {
+          const currentGroup = await TelegramGroup.findOne({ chatId: String(chatId) }).lean().catch(() => null);
+          targetGrade = currentGroup?.assignedGrade || '';
+          targetGroups = [{ chatId: String(chatId), title: msg.chat?.title || 'Group', assignedGrade: targetGrade }];
+        } else {
+          const groupQuery = { isActive: true };
+          if (targetGrade && targetGrade !== 'all') {
+            const num = String(targetGrade).match(/\d+/)?.[0];
+            const variants = [targetGrade, `${num}ኛ ክፍል`, `${num}ኛ`, num].filter(Boolean);
+            groupQuery.$or = [
+              { assignedGrade: { $in: variants } },
+              ...(num ? [{ title: { $regex: `(?:^|\\D)${num}ኛ|Grade\\s*${num}(?:\\D|$)`, $options: 'i' } }] : []),
+            ];
+          }
+          targetGroups = await TelegramGroup.find(groupQuery).lean();
+        }
+
+        if (targetGroups.length === 0) {
+          return await safeSendMessage(
+            chatId,
+            `⚠️ ለ <b>${escapeTgHtml(targetGrade || 'ተመረጠው ክፍል')}</b> የተገናኘ ንቁ የቴሌግራም ግሩፕ አልተገኘም።`,
+            { parse_mode: 'HTML' }
+          );
+        }
+
+        const aiQuestion =
+          (await generateAIQuizQuestion({
+            gradeLabel: targetGrade === 'all' ? '' : targetGrade,
+            topic: 'general',
+            customTopic,
+            recentQuestions: recentQuizPromptsByChat.get(String(chatId)) || [],
+          })) || CURATED_QUIZ_POOL[Math.floor(Math.random() * CURATED_QUIZ_POOL.length)];
+
+        recordRecentQuizPrompt(chatId, aiQuestion.question);
+
+        const safeQuestion = `📝 ${String(aiQuestion.question || '').slice(0, 290)}`;
+        const safeOptions = (aiQuestion.options || []).slice(0, 10).map((o) => String(o || '').slice(0, 95));
+        const safeExplanation = String(aiQuestion.explanation || 'ተክለ ሳዊሮስ ሰንበት ትምህርት ቤት').slice(0, 195);
+        const portalExamsUrl = `${getWebAppUrl()}/dashboard/exams`;
+
+        let sentCount = 0;
+        for (const grp of targetGroups) {
+          try {
+            await safeSendMessage(
+              grp.chatId,
+              `✝️ <b>የሳምንቱ መንፈሳዊ ልምምድ ፈተና!</b>\n` +
+                `<i>⛪ ተክለ ሳዊሮስ ሰንበት ትምህርት ቤት${grp.assignedGrade ? ` • ${escapeTgHtml(grp.assignedGrade)}` : ''}</i>\n` +
+                `👇 ከታች ያለውን ጥያቄ በመመለስ እውቀትዎን ይፈትሹ! (<a href="${escapeTgHtml(portalExamsUrl)}">ሙሉ ፈተናዎች በፖርታል</a>)`,
+              { parse_mode: 'HTML' }
+            );
+            await botInstance.sendPoll(grp.chatId, safeQuestion, safeOptions, {
+              type: 'quiz',
+              correct_option_id: aiQuestion.correctIndex,
+              explanation: safeExplanation,
+              is_anonymous: false,
+            });
+            sentCount++;
+            await new Promise((resolve) => setTimeout(resolve, 120));
+          } catch (sendErr) {
+            console.warn(`Failed to send group AI quiz to ${grp.title}:`, sendErr.message);
+          }
+        }
+
+        if (!isGroup) {
+          await safeSendMessage(
+            chatId,
+            sentCount > 0
+              ? `✅ የAI ሳምንታዊ ልምምድ ፈተና ወደ <b>${sentCount}</b> የቴሌግራም ግሩፕ(ፖች) በተሳካ ሁኔታ ተልኳል!`
+              : '⚠️ ወደ ግሩፖቹ መላክ አልተሳካም — ቦቱ በግሩፑ ውስጥ Poll የመላክ ፈቃድ እንዳለው ያረጋግጡ።',
+            { parse_mode: 'HTML' }
+          );
+        }
+      } catch (err) {
+        console.error('Telegram handleAdminSendGroupQuiz error:', err);
       }
     };
 
@@ -2230,15 +2607,95 @@ const initTelegramBot = async () => {
       });
     };
 
-    // ---------- 15. /ask & "🤖 መንፈሳዊ ረዳት" (Spiritual AI Q&A Assistant) ----------
-    const callGeminiAI = async (prompt) => {
+    // ---------- 15. /ask & "🤖 መንፈሳዊ ረዳት" (Spiritual + Portal Guidance AI Assistant) ----------
+    // Convert Gemini markdown safely into clean Telegram HTML (never fails on underscores or **)
+    const markdownToTgHtml = (rawText) => {
+      let safe = escapeTgHtml(rawText || '');
+      safe = safe.replace(/\*\*(.+?)\*\*/gs, '<b>$1</b>');
+      safe = safe.replace(/`([^`]+)`/g, '<code>$1</code>');
+      safe = safe.replace(/(^|\s)\*([^*\n]+)\*(?=\s|[.,!?:;]|$)/g, '$1<i>$2</i>');
+      return safe;
+    };
+
+    const buildStudentGuidanceContext = async (student) => {
+      if (!student) return 'User is not linked to a student profile yet (they can link via "📱 ስልክ ቁጥር ያገናኙ" or register via /register).';
+      try {
+        const Quiz = require('../models/education/Quiz');
+        const ExamResult = require('../models/education/ExamResult');
+        const grade = student.grade || student.batch || 'Not set';
+        const gradeNum = String(grade).match(/\d+/)?.[0] || '';
+        const shift = student.shift || 'Regular';
+
+        // Check published exams for this student's grade
+        const publishedQuizzes = await Quiz.find({ published: true })
+          .select('title audience targetGrades maxAttempts')
+          .sort({ createdAt: -1 })
+          .limit(20)
+          .lean()
+          .catch(() => []);
+        const eligible = publishedQuizzes.filter((q) => {
+          if (q.audience === 'All') return true;
+          if (!gradeNum) return false;
+          return Array.isArray(q.targetGrades) && q.targetGrades.some((g) => String(g).match(/\d+/)?.[0] === gradeNum);
+        });
+        const takenIds = new Set(
+          (await ExamResult.find({ student: student._id, quiz: { $in: eligible.map((q) => q._id) } })
+            .select('quiz')
+            .lean()
+            .catch(() => [])).map((r) => String(r.quiz))
+        );
+        const pendingTitles = eligible.filter((q) => !takenIds.has(String(q._id))).map((q) => q.title).slice(0, 4);
+
+        const { findApprovedResourcesForScope } = require('./aiExamGeneratorService');
+        const classResources = await findApprovedResourcesForScope({
+          audience: gradeNum ? 'Grade' : 'All',
+          grades: gradeNum ? [`Grade ${gradeNum}`] : [],
+          limit: 8,
+        }).catch(() => []);
+        const resourceTitles = classResources.map((r) => r.title).filter(Boolean).slice(0, 8);
+
+        return [
+          `Linked Student Name: ${student.firstName || ''} ${student.lastName || ''}`.trim(),
+          `Class/Grade: ${grade} | Shift: ${shift}`,
+          pendingTitles.length > 0
+            ? `Pending Exams Available in Portal (/dashboard/exams): ${pendingTitles.join(', ')}`
+            : 'Pending Exams: None currently pending.',
+          resourceTitles.length > 0
+            ? `Uploaded Study Resources for this Class (/dashboard/resources): ${resourceTitles.join(', ')}`
+            : 'Uploaded Study Resources: Check /dashboard/resources in portal.',
+        ].join('\n');
+      } catch {
+        return `Linked Student: ${student.firstName || ''} (Grade: ${student.grade || student.batch || 'N/A'})`;
+      }
+    };
+
+    const callGeminiAI = async (prompt, studentContext = '') => {
       const apiKey = (process.env.GEMINI_API_KEY || '').trim();
       if (!apiKey) return null;
 
-      const systemPrompt = `You are a respectful, knowledgeable spiritual assistant for Teklesawiros Ethiopian Orthodox Tewahdo Sunday School (የተክለ ሳዊሮስ ሰንበት ትምህርት ቤት).
-Answer questions accurately based on Ethiopian Orthodox Tewahdo Church canon, teachings, fasting rules, sacraments, and Sunday school curriculum.
-Answer in Amharic (or English if the user asks in English).
-Start with 'በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ አምላክ አሜን።' when discussing spiritual matters. Keep answers concise, inspiring, and spiritually sound.`;
+      const portalUrl = getWebAppUrl();
+      const systemPrompt = `You are the official AI Spiritual & Student Guidance Assistant for Teklesawiros Ethiopian Orthodox Tewahdo Sunday School (የተክለ ሳዊሮስ ሰንበት ትምህርት ቤት).
+
+YOUR TWO ROLES:
+1. Spiritual & Curriculum Teacher: Answer questions accurately based on Ethiopian Orthodox Tewahdo Church canon (81 Bible books, 7 sacraments, 7 fasts, liturgy, saints, Christian ethics). When answering a spiritual/theological question, start warmly with 'በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ አምላክ አሜን።'.
+2. Sunday School Portal & Bot Guide: Help students, parents, and teachers navigate our system clearly!
+   - Portal Website: ${portalUrl}
+   - Grades offered: Grade 1 to Grade 12 (1ኛ–12ኛ ክፍል) + Distance Education (የርቀት ትምህርት), Day/Weekend (ቀን/ቅዳሜና እሁድ) & Night (ማታ) shifts.
+   - How to Link Account in Bot: Tap "📱 ስልክ ቁጥር ያገናኙ" to connect your registered phone number.
+   - How to Register: Send /register or visit ${portalUrl}/register.
+   - How to Study Materials (PDFs, Books, Audio, Videos): Open Student Portal -> "📚 ማቴሪያሎች" (/dashboard/resources) or Courses (/dashboard/courses). Everything opens directly inside the page.
+   - How to Take Online Exams: Open Student Portal -> "📝 ፈተናዎች" (/dashboard/exams). Answers auto-save so internet drops don't lose progress, and results + explanations appear after submitting.
+   - Weekly AI Practice Quizzes in Telegram: Send /quiz or tap "📝 ሳምንታዊ ፈተና".
+   - Check Attendance & QR Badge: Send /attendance or /profile.
+   - Check Exam Results & Certificates: Send /results or /certificate.
+
+CURRENT USER CONTEXT:
+${studentContext}
+
+STYLE RULES:
+- Respond in clear, warm, natural Amharic (or English if the user wrote in English).
+- Keep answers concise, well-structured with short bullet points, and under 250 words.
+- Never invent fake dates, grades, or student data not given above.`;
 
       const modelsToTry = [
         process.env.GEMINI_MODEL,
@@ -2255,7 +2712,7 @@ Start with 'በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ �
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\nUser Question: ${prompt}` }] }],
-              generationConfig: { maxOutputTokens: 700, temperature: 0.3 },
+              generationConfig: { maxOutputTokens: 800, temperature: 0.35 },
             }),
           });
 
@@ -2332,68 +2789,85 @@ Start with 'በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ �
         if (!cleanQuery) {
           setPendingAction(chatId, 'ask');
           let guideMsg = `╭──────────────────────────────╮\n`;
-          guideMsg += `   🤖 *መንፈሳዊ እና የሰንበት ት/ቤት ረዳት* 🤖\n`;
+          guideMsg += `   🤖 <b>መንፈሳዊ እና የፖርታል AI ረዳት</b> 🤖\n`;
           guideMsg += `╰──────────────────────────────╯\n\n`;
-          guideMsg += `ሰላም ${escapeMd(student?.firstName || 'ወዳጃችን')}፣ ስለ ሃይማኖት፣ ስለ ጾም፣ ስለ ምስጢራተ ቤተክርስቲያን፣ ስለ በዓላት ወይም ስለ ሰንበት ት/ቤቱ የፈለጉትን ጥያቄ *አሁን በቀጥታ ይጻፉና ይላኩ* (ወይም ከታች ካሉት አርዕስቶች ይምረጡ)። ✨\n\n`;
-          guideMsg += `📌 *ምሳሌዎች፦*\n`;
-          guideMsg += `• \`ስለ ሰባቱ ምስጢራተ ቤተክርስቲያን አብራራልኝ\`\n`;
-          guideMsg += `• \`ጾም ለምን እንጾማለን?\`\n`;
-          guideMsg += `• \`ሰባቱ የጸሎት ጊዜያት እነማን ናቸው?\`\n`;
-          guideMsg += `• \`/ask የሰንበት ትምህርት ቤቱ መረጃ\``;
+          guideMsg += `ሰላም ${escapeTgHtml(student?.firstName || 'ወዳጃችን')}፣ ስለ <b>ኦርቶዶክሳዊ ሃይማኖት</b>፣ ስለ <b>ትምህርትዎ</b> ወይም <b>ፖርታሉን እንዴት እንደሚጠቀሙ</b> የፈለጉትን ጥያቄ <b>አሁን በቀጥታ ይጻፉና ይላኩ</b> (ወይም ከታች ይምረጡ)። ✨\n\n`;
+          guideMsg += `📌 <b>ምሳሌዎች፦</b>\n`;
+          guideMsg += `• <code>ስለ ሰባቱ ምስጢራተ ቤተክርስቲያን አብራራልኝ</code>\n`;
+          guideMsg += `• <code>እንዴት ኦንላይን ፈተና እወስዳለሁ?</code>\n`;
+          guideMsg += `• <code>ለክፍሌ የቀረ ፈተና አለ?</code>\n`;
+          guideMsg += `• <code>/ask ጾም ለምን እንጾማለን?</code>`;
 
           return await safeSendMessage(chatId, guideMsg, {
-            parse_mode: 'Markdown',
+            parse_mode: 'HTML',
             reply_markup: {
               inline_keyboard: [
                 [
+                  { text: '🧭 የፖርታል አጠቃቀም መመሪያ', callback_data: 'cmd_qa_portal' },
+                ],
+                [
                   { text: '📖 ስለ ጾም', callback_data: 'cmd_qa_fasting' },
-                  { text: '✝️ ስለ ምስጢራት', callback_data: 'cmd_qa_sacraments' }
+                  { text: '✝️ ስለ ምስጢራት', callback_data: 'cmd_qa_sacraments' },
                 ],
                 [
                   { text: '⏰ የጸሎት ጊዜያት', callback_data: 'cmd_qa_prayers' },
-                  { text: '⛪ የሰንበት ት/ቤት መረጃ', callback_data: 'cmd_qa_school' }
+                  { text: '⛪ የሰንበት ት/ቤት መረጃ', callback_data: 'cmd_qa_school' },
                 ],
                 [
-                  { text: '📝 ሳምንታዊ ፈተና', callback_data: 'cmd_quiz' },
-                  { text: '👤 የእኔ መረጃ', callback_data: 'cmd_profile' }
-                ]
-              ]
-            }
+                  { text: '✨ የAI ሳምንታዊ ፈተና', callback_data: 'cmd_quiz_ai' },
+                  buildPortalInlineButton('📝 ፈተናዎችን ክፈት', '/dashboard/exams'),
+                ],
+              ],
+            },
           });
         }
 
-        // Try AI generation or local curriculum engine
-        let answer = await callGeminiAI(cleanQuery);
-        if (!answer) {
-          answer = getLocalSpiritualKnowledge(cleanQuery);
+        botInstance.sendChatAction(chatId, 'typing').catch(() => {});
+        const studentContext = await buildStudentGuidanceContext(student);
+
+        // Try Gemini AI (spiritual + portal guidance) with graceful local fallback
+        let answer = await callGeminiAI(cleanQuery, studentContext);
+        let isHtmlReady = false;
+        if (answer) {
+          answer = markdownToTgHtml(answer);
+          isHtmlReady = true;
+        } else {
+          const localAns = getLocalSpiritualKnowledge(cleanQuery);
+          if (localAns) {
+            answer = markdownToTgHtml(localAns);
+            isHtmlReady = true;
+          }
         }
 
         if (!answer) {
-          answer = `✨ *በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ አምላክ አሜን።*\n\n` +
-            `ስለ ጠየቁት ጥያቄ፦ *«${cleanQuery}»*\n\n` +
-            `የተሟላ መንፈሳዊና ቀኖናዊ ማብራሪያ ለማግኘት እንዲሁም ጥያቄዎ የንስሐ ወይም ጥልቅ መንፈሳዊ ጉዳይ ከሆነ የሰንበት ት/ቤት ኃላፊ መምህርዎን ወይም የንስሐ አባትዎን ማማከር ይችላሉ። 🕊️`;
+          answer =
+            `✨ <b>በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ አምላክ አሜን።</b>\n\n` +
+            `ስለ ጠየቁት ጥያቄ፦ <b>«${escapeTgHtml(cleanQuery)}»</b>\n\n` +
+            `የተሟላ መንፈሳዊና ቀኖናዊ ማብራሪያ ለማግኘት የሰንበት ት/ቤት ኃላፊ መምህርዎን ወይም የንስሐ አባትዎን ማማከር ይችላሉ። 🕊️`;
+          isHtmlReady = true;
         }
 
-        let respMsg = `╭──────────────────────────────╮\n`;
-        respMsg += `    🕊️ *መንፈሳዊ ምላሽና ማብራሪያ* 🕊️\n`;
-        respMsg += `╰──────────────────────────────╯\n\n`;
-        respMsg += `${answer}\n\n`;
-        respMsg += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
-        respMsg += `💡 _ሌላ ጥያቄ ለመጠየቅ_ \`/ask <ጥያቄዎ>\` _ብለው ይጻፉ።_`;
+        const respMsg =
+          `🕊️ <b>መንፈሳዊ እና የፖርታል AI ምላሽ</b>\n` +
+          `━━━━━━━━━━━━━━━━━━━━━━━━\n\n` +
+          `${isHtmlReady ? answer : escapeTgHtml(answer)}\n\n` +
+          `━━━━━━━━━━━━━━━━━━━━━━━━\n` +
+          `💡 <i>ሌላ ጥያቄ ለመጠየቅ</i> <code>/ask ጥያቄዎ</code> <i>ብለው ይጻፉ።</i>`;
 
         await safeSendMessage(chatId, respMsg, {
-          parse_mode: 'Markdown',
+          parse_mode: 'HTML',
           reply_markup: {
             inline_keyboard: [
               [
-                { text: '❓ ሌላ ጥያቄ ጠይቅ (Ask Another)', callback_data: 'cmd_ai' },
-                { text: '📝 ሳምንታዊ ፈተና', callback_data: 'cmd_quiz' }
+                { text: '❓ ሌላ ጥያቄ ጠይቅ', callback_data: 'cmd_ai' },
+                { text: '✨ የAI ሳምንታዊ ፈተና', callback_data: 'cmd_quiz_ai' },
               ],
               [
-                buildPortalInlineButton('🎓 የተማሪዎች ፖርታል ክፈት', '/dashboard')
-              ]
-            ]
-          }
+                buildPortalInlineButton('📝 ፈተናዎች', '/dashboard/exams'),
+                buildPortalInlineButton('📚 ማቴሪያሎች', '/dashboard/resources'),
+              ],
+            ],
+          },
         });
       } catch (err) {
         console.error('Telegram handleSpiritualQA error:', err);
@@ -2978,11 +3452,20 @@ Start with 'በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ �
       handleAdminAttendanceReport(msg.chat.id, 'absentees', msg);
     });
 
-    botInstance.onText(/^\/quiz(?:@\w+)?$|📝 ሳምንታዊ ፈተና/, async (msg) => {
+    botInstance.onText(/^\/quiz(?:@\w+)?(?:\s+(.+))?$|📝 ሳምንታዊ ፈተና/, async (msg, match) => {
       if (msg.chat.type !== 'private') {
         return sendGroupToPrivateRedirect(msg.chat.id, msg.from, 'quiz');
       }
-      handleQuiz(msg.chat.id);
+      const topicArg = match && match[1] ? match[1].trim() : '';
+      handleQuiz(msg.chat.id, {
+        preferAI: Boolean(topicArg),
+        customTopic: topicArg,
+      });
+    });
+
+    botInstance.onText(/^\/sendquiz(?:@\w+)?(?:\s+(.+))?$/, async (msg, match) => {
+      const argText = match && match[1] ? match[1].trim() : '';
+      handleAdminSendGroupQuiz(msg.chat.id, argText, msg);
     });
 
     botInstance.onText(/^\/(?:mezmur|media|lessons)(?:@\w+)?$|🎵 መዝሙርና ትምህርት/, async (msg) => {
@@ -3108,10 +3591,16 @@ Start with 'በስመ አብ ወወልድ ወመንፈስ ቅዱስ አሐዱ �
         else if (data === 'cmd_portal') handlePortal(chatId);
         else if (data === 'cmd_register') handleRegister(chatId);
         else if (data === 'cmd_quiz' || data === 'cmd_next_quiz') handleQuiz(chatId);
+        else if (data === 'cmd_quiz_ai') handleQuiz(chatId, { preferAI: true });
+        else if (data === 'cmd_quiz_bible') handleQuiz(chatId, { topic: 'bible', preferAI: true });
+        else if (data === 'cmd_quiz_dogma') handleQuiz(chatId, { topic: 'dogma', preferAI: true });
+        else if (data === 'cmd_quiz_history') handleQuiz(chatId, { topic: 'history', preferAI: true });
+        else if (data === 'cmd_quiz_sacraments') handleQuiz(chatId, { topic: 'sacraments', preferAI: true });
         else if (data === 'cmd_media') handleSpiritualMedia(chatId);
         else if (data === 'cmd_mezmurs') handleMezmurs(chatId);
         else if (data === 'cmd_prayers') handleDailyPrayers(chatId);
         else if (data === 'cmd_ai') handleSpiritualQA(chatId, '');
+        else if (data === 'cmd_qa_portal') handleSpiritualQA(chatId, 'ፖርታሉን እና የቴሌግራም ቦቱን እንዴት በቀላሉ እጠቀማለሁ? ማቴሪያሎችንና ፈተናዎችን እንዴት አገኛለሁ?');
         else if (data === 'cmd_qa_fasting') handleSpiritualQA(chatId, 'ስለ ጾም');
         else if (data === 'cmd_qa_sacraments') handleSpiritualQA(chatId, 'ስለ ሰባቱ ምስጢራት');
         else if (data === 'cmd_qa_prayers') handleSpiritualQA(chatId, 'የጸሎት ጊዜያት');

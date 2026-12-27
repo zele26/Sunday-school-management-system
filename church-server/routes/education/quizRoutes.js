@@ -10,7 +10,10 @@ const Student = require('../../models/Student');
 const Course = require('../../models/education/Course');
 const Resource = require('../../models/education/Resource');
 const { sendMessageToGroups } = require('../../services/telegramBotService');
-const { generateExamFromResources } = require('../../services/aiExamGeneratorService');
+const {
+  generateExamFromResources,
+  findApprovedResourcesForScope,
+} = require('../../services/aiExamGeneratorService');
 
 router.use(protect);
 
@@ -172,6 +175,7 @@ router.post('/ai-generate', authorize(...ADMIN_TEACHER_ROLES), async (req, res) 
       targetShift = 'All',
       course = null,
       resourceIds = [],
+      useAllScopeResources = false,
       customTitle = '',
       customTopic = '',
       quizType = 'Weekly Quiz',
@@ -197,13 +201,21 @@ router.post('/ai-generate', authorize(...ADMIN_TEACHER_ROLES), async (req, res) 
     }
 
     const cleanResourceIds = Array.isArray(resourceIds) ? resourceIds.filter(Boolean) : [];
-    const resources = cleanResourceIds.length > 0
-      ? await Resource.find({ _id: { $in: cleanResourceIds } }).lean()
-      : [];
+    let resources = [];
+    if (cleanResourceIds.length > 0) {
+      resources = await Resource.find({ _id: { $in: cleanResourceIds } }).lean();
+    } else if (useAllScopeResources || !String(customTopic || '').trim()) {
+      resources = await findApprovedResourcesForScope({
+        audience,
+        grades: cleanGrades,
+        courseId: course,
+        limit: 20,
+      });
+    }
 
     if (resources.length === 0 && !String(customTopic || '').trim()) {
       return res.status(400).json({
-        message: 'እባክዎ ቢያንስ አንድ ማቴሪያል ይምረጡ ወይም የፈተናውን ርዕሰ-ጉዳይ ይጻፉ (Select at least one resource or enter a topic)',
+        message: 'ለዚህ ክፍል የተጫነ ማቴሪያል አልተገኘም — እባክዎ ማቴሪያል ይምረጡ ወይም የፈተናውን ርዕሰ-ጉዳይ ይጻፉ (Select at least one resource or enter a topic)',
       });
     }
 
@@ -533,7 +545,11 @@ router.post('/:quizId/notify-telegram', authorize(...ADMIN_TEACHER_ROLES), async
         ? 'ሁሉም ክፍሎች'
         : targetGrades.join('፣ ');
 
-    const portalBase = (process.env.FRONTEND_URL || 'https://teklesawiros.org').replace(/\/+$/, '');
+    const portalBase = (
+      process.env.TELEGRAM_WEBAPP_URL ||
+      process.env.FRONTEND_URL ||
+      'https://teklesawiros-senbet-timhrt-bet-system.duckdns.org'
+    ).replace(/\/+$/, '');
     const examUrl = `${portalBase}/dashboard/exams`;
     const durationText = quiz.duration > 0 ? `${quiz.duration} ደቂቃ` : 'ያለ ሰዓት ገደብ';
 
