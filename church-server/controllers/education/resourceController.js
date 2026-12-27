@@ -4,44 +4,190 @@ const Course = require('../../models/education/Course');
 const Student = require('../../models/Student');
 const Teacher = require('../../models/Teacher');
 
-// ---------- Teacher: Create Resource ----------
+const isAdminRole = (user) => {
+  if (!user) return false;
+  const role = String(user.role || '').toLowerCase();
+  if (['admin', 'superadmin', 'department_admin'].includes(role)) return true;
+  if (Array.isArray(user.roles) && user.roles.some((r) => ['admin', 'superadmin', 'department_admin'].includes(String(r).toLowerCase()))) {
+    return true;
+  }
+  const perms = Array.isArray(user.permissions) ? user.permissions : [];
+  return perms.includes('resources:manage') || perms.includes('*');
+};
+
+const extractGradeNumber = (g) => {
+  if (!g) return '';
+  const m = String(g).match(/\d+/);
+  return m ? m[0] : String(g).trim().toLowerCase();
+};
+
+const normalizeGradeValue = (g) => {
+  const s = String(g || '').trim();
+  if (!s) return '';
+  const m = s.match(/\d+/);
+  return m ? `Grade ${m[0]}` : s;
+};
+
+const formatGradeAm = (g) => {
+  if (!g) return '—';
+  const m = String(g).match(/\d+/);
+  return m ? `${m[0]}ኛ ክፍል` : String(g);
+};
+
+const escapeTgHtml = (val) =>
+  String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
+const RESOURCE_TYPE_ICON = {
+  PDF: '📄',
+  Book: '📚',
+  Document: '📝',
+  Video: '🎬',
+  YouTube: '▶️',
+  Audio: '🎵',
+  Link: '🔗',
+  Image: '🖼️',
+  Other: '📦',
+};
+
+const notifyResourceToTelegramGroups = async (resource) => {
+  try {
+    const { sendMessageToGroups } = require('../../services/telegramBotService');
+    const gradesList = Array.isArray(resource.targetGrades) && resource.targetGrades.length > 0
+      ? resource.targetGrades
+      : resource.targetGrade
+      ? [resource.targetGrade]
+      : [];
+
+    const icon = RESOURCE_TYPE_ICON[resource.resourceType] || '📚';
+    const audienceText =
+      resource.audience === 'All'
+        ? 'ሁሉም ክፍሎች (All Grades)'
+        : gradesList.length > 0
+        ? gradesList.map(formatGradeAm).join('፣ ')
+        : resource.course?.name || 'የትምህርት ክፍል';
+
+    const shiftText =
+      resource.targetShift === 'night'
+        ? ' • 🌙 የማታ ፈረቃ'
+        : resource.targetShift === 'weekend'
+        ? ' • ☀️ የቀን ፈረቃ'
+        : resource.targetShift === 'distance'
+        ? ' • 🌐 የርቀት'
+        : '';
+
+    const portalBase = String(process.env.FRONTEND_URL || process.env.WEB_APP_URL || '').replace(/\/+$/, '');
+    const resolvedFileUrl =
+      resource.fileUrl && resource.fileUrl.startsWith('/') && portalBase
+        ? `${portalBase}${resource.fileUrl}`
+        : resource.fileUrl || '';
+    const openLink = resource.externalLink || resolvedFileUrl;
+
+    const lines = [
+      `✝️ <b>አዲስ የመማሪያ ግብአት ተለቋል!</b>`,
+      `<i>⛪ ተክለ ሳዊሮስ ሰንበት ትምህርት ቤት</i>`,
+      '',
+      `<blockquote>${icon} <b>${escapeTgHtml(resource.title)}</b>`,
+      `🏫 <b>ክፍል፦</b> ${escapeTgHtml(audienceText)}${shiftText}`,
+      `🏷️ <b>ዓይነት፦</b> ${escapeTgHtml(resource.resourceType || 'Resource')}`,
+      ...(resource.description ? ['', escapeTgHtml(resource.description)] : []),
+      `</blockquote>`,
+    ];
+
+    if (openLink) {
+      lines.push('', `🔗 <a href="${escapeTgHtml(openLink)}">ፋይሉን / ሊንኩን ለመክፈት እዚህ ይጫኑ</a>`);
+    }
+    lines.push('', `📌 <i>በተማሪ ዳሽቦርድ «ማቴሪያሎች» ክፍል ውስጥም ያገኙታል።</i>`);
+    const messageText = lines.join('\n');
+
+    const targetShift = resource.targetShift && resource.targetShift !== 'all' ? resource.targetShift : null;
+    let totalSentGroups = 0;
+
+    if (resource.audience === 'Grade' && gradesList.length > 0) {
+      for (const g of gradesList) {
+        const res = await sendMessageToGroups({
+          messageText,
+          targetGrade: g,
+          targetShift,
+          sendToGroups: true,
+          sendToDirectStudents: false,
+          parseMode: 'HTML',
+        }).catch(() => ({ sentGroups: 0 }));
+        totalSentGroups += res?.sentGroups || 0;
+      }
+    } else if (resource.audience === 'All') {
+      const res = await sendMessageToGroups({
+        messageText,
+        targetGrade: null,
+        targetShift,
+        sendToGroups: true,
+        sendToDirectStudents: false,
+        parseMode: 'HTML',
+      }).catch(() => ({ sentGroups: 0 }));
+      totalSentGroups += res?.sentGroups || 0;
+    }
+
+    if (totalSentGroups > 0) {
+      await Resource.findByIdAndUpdate(resource._id, { $set: { notifiedTelegram: true } }).catch(() => {});
+    }
+
+    return { sentGroups: totalSentGroups };
+  } catch (err) {
+    console.warn('notifyResourceToTelegramGroups error:', err.message);
+    return { sentGroups: 0, error: err.message };
+  }
+};
+
+// ---------- Teacher / Admin: Create Resource ----------
 exports.createResource = async (req, res) => {
   try {
     const {
       title,
-      description,
-      course,
+      description = '',
+      course = null,
       resourceType,
-      fileUrl,
-      externalLink,
-      audience = 'Course',
-      targetGrade,
+      fileUrl = '',
+      fileName = '',
+      externalLink = '',
+      audience = 'Grade',
+      targetGrade = '',
+      targetGrades = [],
+      targetShift = 'all',
       targetStudents = [],
+      notifyTelegram = false,
     } = req.body;
 
-    // Validate required fields
-    if (!title || !resourceType) {
-      return res.status(400).json({ message: 'Title and resource type are required' });
+    if (!title || !String(title).trim() || !resourceType) {
+      return res.status(400).json({ message: 'እባክዎ የግብአቱን ርዕስና ዓይነት ያስገቡ (Title and resource type are required)' });
     }
 
-    const isAdminOrSuperAdmin =
-      req.user.role === 'admin' || req.user.role === 'superadmin';
+    const adminPrivileged = isAdminRole(req.user);
 
-    if (!isAdminOrSuperAdmin && !course) {
-      return res.status(400).json({ message: 'Course is required for teacher resources' });
+    // Normalize grade list cleanly (supports single targetGrade OR array targetGrades)
+    const rawGrades = Array.isArray(targetGrades) && targetGrades.length > 0
+      ? targetGrades
+      : targetGrade
+      ? [targetGrade]
+      : [];
+    const normalizedGrades = Array.from(new Set(rawGrades.map(normalizeGradeValue).filter(Boolean)));
+
+    if (!adminPrivileged && audience === 'Course' && !course) {
+      return res.status(400).json({ message: 'Course is required for teacher course resources' });
     }
     if (audience === 'Course' && !course) {
-      return res.status(400).json({ message: 'Course is required for course resources' });
+      return res.status(400).json({ message: 'እባክዎ ኮርስ ይምረጡ (Course is required)' });
     }
-    if (audience === 'Grade' && !targetGrade) {
-      return res.status(400).json({ message: 'Target grade is required' });
+    if (audience === 'Grade' && normalizedGrades.length === 0) {
+      return res.status(400).json({ message: 'እባክዎ ቢያንስ አንድ የክፍል ደረጃ ይምረጡ (Target grade is required)' });
     }
     if (audience === 'Student' && (!Array.isArray(targetStudents) || targetStudents.length === 0)) {
       return res.status(400).json({ message: 'At least one target student is required' });
     }
 
-    // Check if the course exists and belongs to this teacher (or admin)
-    if (req.user.role === 'teacher') {
+    // Teacher ownership check when attaching to a course
+    if (req.user.role === 'teacher' && course) {
       const teacherDoc = await Teacher.findOne({ userId: req.user._id }).select('_id');
       const teacherIds = [req.user._id];
       if (teacherDoc) teacherIds.push(teacherDoc._id);
@@ -58,31 +204,48 @@ exports.createResource = async (req, res) => {
       }
     }
 
-    const canAutoApprove = req.user.role === 'admin' || req.user.role === 'superadmin';
+    const resolvedShift = ['all', 'weekend', 'night', 'distance'].includes(String(targetShift).toLowerCase())
+      ? String(targetShift).toLowerCase()
+      : 'all';
+
     const resource = await Resource.create({
-      title,
-      description,
-      course,
+      title: String(title).trim(),
+      description: String(description || '').trim(),
+      course: audience === 'Course' ? course : (course || null),
       resourceType,
       audience,
-      targetGrade: audience === 'Grade' ? targetGrade : '',
+      targetGrade: audience === 'Grade' ? normalizedGrades[0] : '',
+      targetGrades: audience === 'Grade' ? normalizedGrades : [],
+      targetShift: resolvedShift,
+      grade: audience === 'Grade' ? normalizedGrades[0] : undefined,
       targetStudents: audience === 'Student' ? targetStudents : [],
-      fileUrl: fileUrl || '',
-      externalLink: externalLink || '',
+      fileUrl: String(fileUrl || '').trim(),
+      fileName: String(fileName || '').trim(),
+      externalLink: String(externalLink || '').trim(),
       uploadedBy: req.user._id,
-      status: canAutoApprove ? 'Approved' : 'Pending',
-      approvedBy: canAutoApprove ? req.user._id : undefined,
-      approvedAt: canAutoApprove ? new Date() : undefined,
+      status: adminPrivileged ? 'Approved' : 'Pending',
+      approvedBy: adminPrivileged ? req.user._id : undefined,
+      approvedAt: adminPrivileged ? new Date() : undefined,
     });
 
-    // Populate for response
     await resource.populate('course', 'name grade');
     await resource.populate('uploadedBy', 'fullName email');
     await resource.populate('targetStudents', 'firstName middleName lastName studentId grade');
 
+    let telegramInfo = null;
+    if (notifyTelegram && adminPrivileged && resource.status === 'Approved') {
+      telegramInfo = await notifyResourceToTelegramGroups(resource);
+      if (telegramInfo.sentGroups > 0) {
+        resource.notifiedTelegram = true;
+      }
+    }
+
     res.status(201).json({
       success: true,
-      message: canAutoApprove ? 'Resource created successfully' : 'Resource submitted for admin approval',
+      message: adminPrivileged
+        ? `ግብአቱ በተሳካ ሁኔታ ተለቋል!${telegramInfo?.sentGroups > 0 ? ` (${telegramInfo.sentGroups} የቴሌግራም ግሩፕ ተልኳል)` : ''}`
+        : 'Resource submitted for admin approval',
+      telegramSentGroups: telegramInfo?.sentGroups || 0,
       resource,
     });
   } catch (err) {
@@ -98,7 +261,7 @@ exports.getMyResources = async (req, res) => {
       .populate('uploadedBy', 'fullName email')
       .populate('approvedBy', 'fullName email')
       .populate('targetStudents', 'firstName middleName lastName studentId grade')
-      .sort({ uploadDate: -1 });
+      .sort({ uploadDate: -1, createdAt: -1 });
 
     res.json(resources);
   } catch (err) {
@@ -112,17 +275,36 @@ exports.updateResource = async (req, res) => {
     const resource = await Resource.findById(req.params.id);
     if (!resource) return res.status(404).json({ message: 'Resource not found' });
 
-    if (req.user.role !== 'admin' && resource.uploadedBy.toString() !== req.user._id.toString()) {
+    const adminPrivileged = isAdminRole(req.user);
+    if (!adminPrivileged && resource.uploadedBy.toString() !== req.user._id.toString()) {
       return res.status(403).json({ message: 'Not authorized to update this resource' });
     }
 
-    const updated = await Resource.findByIdAndUpdate(
-      req.params.id,
-      { ...req.body, status: req.user.role === 'admin' ? req.body.status || resource.status : 'Pending' },
-      { new: true }
-    ).populate('course', 'name');
+    const updates = { ...req.body };
+    if (updates.audience === 'Grade') {
+      const rawGrades = Array.isArray(updates.targetGrades) && updates.targetGrades.length > 0
+        ? updates.targetGrades
+        : updates.targetGrade
+        ? [updates.targetGrade]
+        : [];
+      const normalizedGrades = Array.from(new Set(rawGrades.map(normalizeGradeValue).filter(Boolean)));
+      updates.targetGrades = normalizedGrades;
+      updates.targetGrade = normalizedGrades[0] || '';
+      updates.grade = normalizedGrades[0] || '';
+      updates.course = null;
+    } else if (updates.audience === 'All') {
+      updates.targetGrades = [];
+      updates.targetGrade = '';
+      updates.course = null;
+    }
 
-    res.json(updated);
+    updates.status = adminPrivileged ? updates.status || resource.status : 'Pending';
+
+    const updated = await Resource.findByIdAndUpdate(req.params.id, updates, { new: true })
+      .populate('course', 'name')
+      .populate('uploadedBy', 'fullName email');
+
+    res.json({ success: true, resource: updated });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -134,14 +316,39 @@ exports.deleteResource = async (req, res) => {
     const resource = await Resource.findById(req.params.id);
     if (!resource) return res.status(404).json({ message: 'Resource not found' });
 
-    if (req.user.role !== 'admin' && resource.uploadedBy.toString() !== req.user._id.toString()) {
+    const adminPrivileged = isAdminRole(req.user);
+    if (!adminPrivileged && resource.uploadedBy.toString() !== req.user._id.toString()) {
       return res.status(403).json({ message: 'Not authorized to delete this resource' });
     }
 
     await Resource.findByIdAndDelete(req.params.id);
-    res.json({ success: true, message: 'Resource deleted successfully' });
+    res.json({ success: true, message: 'ግብአቱ ተሰርዟል (Resource deleted successfully)' });
   } catch (err) {
     res.status(500).json({ message: err.message });
+  }
+};
+
+// ---------- Admin: Notify Grade Telegram Group for Existing Resource ----------
+exports.notifyResourceTelegram = async (req, res) => {
+  try {
+    const resource = await Resource.findById(req.params.id).populate('course', 'name grade');
+    if (!resource) return res.status(404).json({ success: false, message: 'Resource not found' });
+
+    const result = await notifyResourceToTelegramGroups(resource);
+    if (result.sentGroups > 0) {
+      return res.json({
+        success: true,
+        sentGroups: result.sentGroups,
+        message: `ወደ ${result.sentGroups} የቴሌግራም ግሩፕ በተሳካ ሁኔታ ተልኳል!`,
+      });
+    }
+    return res.status(400).json({
+      success: false,
+      sentGroups: 0,
+      message: 'ለዚህ ክፍል የተገናኘ የቴሌግራም ግሩፕ አልተገኘም።',
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
   }
 };
 
@@ -152,13 +359,34 @@ exports.getAllResourcesForAdmin = async (req, res) => {
     if (req.query.status && ['Pending', 'Approved', 'Rejected'].includes(req.query.status)) {
       filter.status = req.query.status;
     }
+    if (req.query.resourceType && req.query.resourceType !== 'all') {
+      filter.resourceType = req.query.resourceType;
+    }
 
-    const resources = await Resource.find(filter)
-      .populate('course', 'name')
+    let resources = await Resource.find(filter)
+      .populate('course', 'name grade')
       .populate('uploadedBy', 'fullName email')
       .populate('approvedBy', 'fullName email')
       .populate('targetStudents', 'firstName middleName lastName studentId grade')
-      .sort({ uploadDate: -1 });
+      .sort({ uploadDate: -1, createdAt: -1 })
+      .lean();
+
+    if (req.query.grade && req.query.grade !== 'all') {
+      if (req.query.grade === 'All') {
+        resources = resources.filter((r) => r.audience === 'All');
+      } else {
+        const targetNum = extractGradeNumber(req.query.grade);
+        resources = resources.filter((r) => {
+          if (r.audience !== 'Grade') return false;
+          const list = Array.isArray(r.targetGrades) && r.targetGrades.length > 0
+            ? r.targetGrades
+            : r.targetGrade
+            ? [r.targetGrade]
+            : [];
+          return list.some((g) => extractGradeNumber(g) === targetNum);
+        });
+      }
+    }
 
     res.json(resources);
   } catch (err) {
@@ -197,29 +425,74 @@ exports.approveResource = async (req, res) => {
   }
 };
 
-// ---------- Student: Get Resources for enrolled courses ----------
+// ---------- Student: Get Approved Resources for My Grade, Shift & Enrolled Courses ----------
 exports.getStudentResources = async (req, res) => {
   try {
-    const student = await Student.findOne({ userId: req.user._id });
+    // Robust tiered student lookup (works even if linked via studentProfileId or phone)
+    let student = null;
+    if (req.user.studentProfileId) {
+      student = await Student.findById(req.user.studentProfileId).lean();
+    }
+    if (!student) {
+      student = await Student.findOne({ userId: req.user._id }).lean();
+    }
+    if (!student && req.user.email) {
+      student = await Student.findOne({ email: String(req.user.email).trim().toLowerCase() }).lean();
+    }
+    if (!student && req.user.phone) {
+      const digits = String(req.user.phone).replace(/\D/g, '').slice(-9);
+      if (digits.length >= 8) {
+        student = await Student.findOne({ studentPhone: new RegExp(digits + '$') }).lean();
+      }
+    }
     if (!student) return res.status(404).json({ message: 'Student profile not found' });
 
-    const resources = await Resource.find({
+    const studentGradeNum = extractGradeNumber(student.grade || student.batch);
+    const studentShift = String(student.studentType || '').toLowerCase() === 'distance'
+      ? 'distance'
+      : /night|ማታ/i.test(String(student.shift || ''))
+      ? 'night'
+      : 'weekend';
+    const studentCourseIds = new Set((student.courses || []).map((c) => c.toString()));
+
+    const allPublished = await Resource.find({
       status: 'Approved',
       visibility: 'Published',
-      $or: [
-        { audience: 'All' },
-        { audience: 'Course', course: { $in: student.courses } },
-        { audience: 'Grade', targetGrade: student.grade },
-        { audience: 'Student', targetStudents: student._id },
-        { audience: { $exists: false }, course: { $in: student.courses } },
-        { audience: null, course: { $in: student.courses } },
-      ],
     })
-      .populate('course', 'name')
+      .populate('course', 'name grade')
       .populate('uploadedBy', 'fullName')
-      .sort({ uploadDate: -1 });
+      .sort({ uploadDate: -1, createdAt: -1 })
+      .lean();
 
-    res.json(resources);
+    const matched = allPublished.filter((r) => {
+      // Check shift filter if set
+      const rShift = String(r.targetShift || 'all').toLowerCase();
+      if (rShift !== 'all' && rShift !== studentShift) {
+        return false;
+      }
+
+      if (r.audience === 'All') return true;
+
+      if (r.audience === 'Grade') {
+        if (!studentGradeNum) return false;
+        const list = Array.isArray(r.targetGrades) && r.targetGrades.length > 0
+          ? r.targetGrades
+          : r.targetGrade
+          ? [r.targetGrade]
+          : [];
+        return list.some((g) => extractGradeNumber(g) === studentGradeNum);
+      }
+
+      if (r.audience === 'Student') {
+        return Array.isArray(r.targetStudents) && r.targetStudents.some((id) => id.toString() === student._id.toString());
+      }
+
+      // Course audience (or legacy records with no audience)
+      const cId = (r.course?._id || r.course || '').toString();
+      return Boolean(cId && studentCourseIds.has(cId));
+    });
+
+    res.json(matched);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

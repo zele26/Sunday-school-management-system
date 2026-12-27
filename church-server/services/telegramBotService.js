@@ -3267,6 +3267,7 @@ const sendMessageToGroups = async ({
   targetGroupIds = null, // array of group _ids or chatIds
   sendToGroups = true,
   sendToDirectStudents = false,
+  parseMode = 'Markdown',
 } = {}) => {
   if (!botInstance && process.env.TELEGRAM_BOT_TOKEN) {
     try {
@@ -3320,7 +3321,7 @@ const sendMessageToGroups = async ({
           }
           const gradeOr = [{ assignedGrade: { $in: gradeVariants } }];
           if (num) {
-            gradeOr.push({ title: { $regex: `${num}ኛ|Grade\\s*${num}`, $options: 'i' } });
+            gradeOr.push({ title: { $regex: `(?:^|\\D)${num}ኛ|Grade\\s*${num}(?:\\D|$)`, $options: 'i' } });
           }
           andConditions.push({ $or: gradeOr });
         }
@@ -3343,7 +3344,7 @@ const sendMessageToGroups = async ({
 
       for (const grp of groups) {
         try {
-          const sendRes = await safeSendMessage(grp.chatId, messageText, { parse_mode: 'Markdown' });
+          const sendRes = await safeSendMessage(grp.chatId, messageText, { parse_mode: parseMode });
           if (sendRes && sendRes.message_id) {
             grp.lastMessageSentAt = new Date();
             grp.lastActivityAt = new Date();

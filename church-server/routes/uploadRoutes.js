@@ -1,6 +1,8 @@
 // church-server/routes/uploadRoutes.js
 const express = require('express');
 const router = express.Router();
+const fs = require('fs');
+const path = require('path');
 const cloudinary = require('../config/cloudinary');
 const multer = require('multer');
 const { protect } = require('../middleware/auth');
@@ -9,14 +11,17 @@ const { protect } = require('../middleware/auth');
 const storage = multer.memoryStorage();
 const upload = multer({
   storage: storage,
-  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB limit
+  limits: { fileSize: 25 * 1024 * 1024 }, // 25MB limit for books, PDFs & audio
   fileFilter: (req, file, cb) => {
     const allowedTypes = [
-      'image/jpeg', 'image/png', 'image/gif', 'application/pdf',
+      'image/jpeg', 'image/png', 'image/gif', 'image/webp',
+      'application/pdf', 'text/plain',
       'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      'video/mp4', 'video/mpeg', 'audio/mpeg',
-      'application/zip', 'application/x-rar-compressed'
+      'application/vnd.ms-powerpoint', 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      'video/mp4', 'video/mpeg', 'video/webm',
+      'audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/x-m4a', 'audio/wav', 'audio/ogg',
+      'application/zip', 'application/x-rar-compressed', 'application/octet-stream',
     ];
     if (allowedTypes.includes(file.mimetype)) {
       cb(null, true);
@@ -26,6 +31,24 @@ const upload = multer({
   }
 });
 
+// Helper: Save uploaded file cleanly to local disk if Cloudinary is unavailable
+const saveLocalResourceFile = (file) => {
+  const uploadsDir = path.join(__dirname, '..', 'uploads', 'resources');
+  fs.mkdirSync(uploadsDir, { recursive: true });
+  const ext = path.extname(file.originalname || '').slice(0, 12);
+  const baseName = path
+    .basename(file.originalname || 'resource', ext)
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 50) || 'resource';
+  const storedName = `${Date.now()}-${baseName}${ext}`;
+  const fullPath = path.join(uploadsDir, storedName);
+  fs.writeFileSync(fullPath, file.buffer);
+  return {
+    url: `/api/uploads/resources/${encodeURIComponent(storedName)}`,
+    publicId: `local:${storedName}`,
+  };
+};
+
 // ---------- Upload Resource File (still protected) ----------
 router.post('/resource', protect, upload.single('file'), async (req, res) => {
   try {
@@ -33,18 +56,37 @@ router.post('/resource', protect, upload.single('file'), async (req, res) => {
       return res.status(400).json({ message: 'No file uploaded' });
     }
 
-    const b64 = Buffer.from(req.file.buffer).toString('base64');
-    const dataURI = `data:${req.file.mimetype};base64,${b64}`;
+    const hasCloudinary = Boolean(
+      process.env.CLOUDINARY_CLOUD_NAME &&
+      process.env.CLOUDINARY_API_KEY &&
+      process.env.CLOUDINARY_API_SECRET
+    );
 
-    const result = await cloudinary.uploader.upload(dataURI, {
-      folder: 'church-resources',
-      resource_type: 'auto',
-    });
+    if (hasCloudinary) {
+      try {
+        const b64 = Buffer.from(req.file.buffer).toString('base64');
+        const dataURI = `data:${req.file.mimetype};base64,${b64}`;
+        const result = await cloudinary.uploader.upload(dataURI, {
+          folder: 'church-resources',
+          resource_type: 'auto',
+        });
+        return res.json({
+          success: true,
+          url: result.secure_url,
+          publicId: result.public_id,
+          fileName: req.file.originalname,
+        });
+      } catch (cloudErr) {
+        console.warn('Cloudinary resource upload failed, falling back to local disk:', cloudErr.message);
+      }
+    }
 
-    res.json({
+    const local = saveLocalResourceFile(req.file);
+    return res.json({
       success: true,
-      url: result.secure_url,
-      publicId: result.public_id,
+      url: local.url,
+      publicId: local.publicId,
+      fileName: req.file.originalname,
     });
   } catch (err) {
     res.status(500).json({ message: err.message });

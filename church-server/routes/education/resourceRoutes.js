@@ -7,17 +7,18 @@ const resourceController = require('../../controllers/education/resourceControll
 // All routes require authentication
 router.use(protect);
 
-// ---------- Teacher Routes ----------
-router.get('/my', authorize('teacher', 'admin'), resourceController.getMyResources);
-router.post('/', authorize('teacher', 'admin'), resourceController.createResource);
-router.put('/:id', authorize('teacher', 'admin'), resourceController.updateResource);
-router.delete('/:id', authorize('teacher', 'admin'), resourceController.deleteResource);
+// ---------- Teacher & Admin Routes ----------
+router.get('/my', authorize('teacher', 'admin', 'superadmin', 'department_admin'), resourceController.getMyResources);
+router.post('/', authorize('teacher', 'admin', 'superadmin', 'department_admin'), resourceController.createResource);
+router.put('/:id', authorize('teacher', 'admin', 'superadmin', 'department_admin'), resourceController.updateResource);
+router.delete('/:id', authorize('teacher', 'admin', 'superadmin', 'department_admin'), resourceController.deleteResource);
+router.post('/:id/notify-telegram', authorize('admin', 'superadmin', 'department_admin'), resourceController.notifyResourceTelegram);
 
 // ---------- Admin Routes ----------
-router.get('/admin/all', authorize('admin'), resourceController.getAllResourcesForAdmin);
-router.put('/admin/approve/:id', authorize('admin'), resourceController.approveResource);
+router.get('/admin/all', authorize('admin', 'superadmin', 'department_admin'), resourceController.getAllResourcesForAdmin);
+router.put('/admin/approve/:id', authorize('admin', 'superadmin', 'department_admin'), resourceController.approveResource);
 
 // ---------- Student Routes ----------
-router.get('/student/my', authorize('student'), resourceController.getStudentResources);
+router.get('/student/my', authorize('student', 'admin', 'superadmin'), resourceController.getStudentResources);
 
 module.exports = router;

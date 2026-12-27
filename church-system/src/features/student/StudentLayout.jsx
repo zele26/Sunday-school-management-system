@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   CheckCircle2,
   Loader2,
+  FileText,
 } from 'lucide-react';
 import { QRCodeCanvas, QRCodeSVG } from 'qrcode.react';
 import useAuthStore from '../../store/authStore';
@@ -367,6 +368,7 @@ const StudentLayout = ({ children, onLogout }) => {
   const navItems = [
     { label: t('home', 'መነሻ'), path: '/dashboard', icon: <Home className="w-4 h-4" />, end: true },
     { label: t('academic', 'አካዳሚክ'), path: '/dashboard/courses', icon: <BookOpen className="w-4 h-4" /> },
+    { label: isAmharic ? 'ማቴሪያሎች' : 'Resources', path: '/dashboard/resources', icon: <FileText className="w-4 h-4" /> },
     { label: t('attendanceAndGrades', 'ተገኝነትና ውጤት'), path: '/dashboard/attendance', icon: <CalendarCheck className="w-4 h-4" /> },
     { label: isAmharic ? 'አናሊቲክስ' : 'Analytics', path: '/dashboard/analytics', icon: <Sparkles className="w-4 h-4 text-amber-400" /> },
     { label: t('announcements', 'ማስታወቂያዎች'), path: '/dashboard/announcements', icon: <Bell className="w-4 h-4" /> },
