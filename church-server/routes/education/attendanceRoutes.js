@@ -858,20 +858,37 @@ router.get('/report', authorize('admin', 'teacher'), async (req, res) => {
       .populate('course', 'name code')
       .populate('teacher', 'fullName')
       .populate('recordedBy', 'fullName')
-      .populate('sessionId', 'title grade sessionDate startTime endTime sessionType status')
       .sort({ date: -1, checkInTime: -1 })
       .lean();
 
+    // Resolve ClassSessions by explicit ID map so records pointing to DELETED or CANCELLED sessions are always excluded
+    const reportSessionIds = Array.from(
+      new Set(rawAttendances.map((a) => (a.sessionId ? a.sessionId.toString() : null)).filter(Boolean))
+    );
+    const reportSessions = reportSessionIds.length > 0
+      ? await ClassSession.find({ _id: { $in: reportSessionIds } })
+          .select('_id title grade sessionDate startTime endTime sessionType status')
+          .lean()
+          .catch(() => [])
+      : [];
+    const reportSessionById = new Map(reportSessions.map((s) => [s._id.toString(), s]));
+
     // STRICT DEDUPLICATION: If a student has duplicate records for the same session or date,
     // ensure non-Absent status ('Present', 'Late', 'Excused') ALWAYS takes priority over 'Absent',
-    // and exclude any records linked to cancelled sessions.
+    // and exclude any records linked to deleted/cancelled sessions or deleted students.
     const deduplicatedMap = new Map();
     const duplicateIdsToPurge = [];
 
-    for (const a of rawAttendances) {
-      if (a.sessionId && a.sessionId.status === 'cancelled') continue;
+    for (const rawA of rawAttendances) {
+      if (!rawA.student) continue;
+      let resolvedSession = null;
+      if (rawA.sessionId) {
+        resolvedSession = reportSessionById.get(rawA.sessionId.toString()) || null;
+        if (!resolvedSession || resolvedSession.status === 'cancelled') continue;
+      }
+      const a = { ...rawA, sessionId: resolvedSession };
       const studentKey = a.student?._id ? a.student._id.toString() : (a.student ? a.student.toString() : (a.studentName || ''));
-      const sessionKey = a.sessionId?._id ? a.sessionId._id.toString() : (a.sessionId || a.session || (a.date ? getEatDateString(a.date) : ''));
+      const sessionKey = a.sessionId?._id ? a.sessionId._id.toString() : (a.session || (a.date ? getEatDateString(a.date) : ''));
       const dedupeKey = `${studentKey}__${sessionKey}`;
 
       if (!deduplicatedMap.has(dedupeKey)) {
