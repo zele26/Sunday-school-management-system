@@ -76,13 +76,11 @@ const studentSchema = new mongoose.Schema({
   toObject: { virtuals: true },
 });
 
-// ✅ Collision-safe Auto-generate studentId before saving if not provided
+// ✅ Unified atomic official Student ID generator (TKR-{EthiopianYear}-0001 / TKD-{EthiopianYear}-0001)
 studentSchema.pre('save', async function() {
   if (!this.studentId) {
-    const year = new Date().getFullYear();
-    const count = await mongoose.model('Student').countDocuments({});
-    const randomSuffix = Math.floor(100 + Math.random() * 900);
-    this.studentId = `STU-${year}-${String(count + 1).padStart(4, '0')}-${randomSuffix}`;
+    const { generateOfficialStudentId } = require('../utils/studentIdGenerator');
+    this.studentId = await generateOfficialStudentId(this.studentType || 'regular');
   }
 });
 

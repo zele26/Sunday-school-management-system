@@ -107,6 +107,11 @@ router.post('/', protect, authorize('admin'), async (req, res) => {
 
     const newStudent = await Student.create(studentData);
 
+    // Keep User.studentId in sync so admin-created students can also log in with their TKR/TKD ID
+    if (newStudent.studentId) {
+      await User.updateOne({ _id: newUser._id }, { $set: { studentId: newStudent.studentId } }).catch(() => {});
+    }
+
     res.status(201).json({
       success: true,
       message: 'Student account created successfully.',
@@ -941,6 +946,9 @@ router.put('/:id', protect, authorize('admin'), async (req, res) => {
         return res.status(400).json({ success: false, message: `ተማሪ መለያ (${trimmedId}) ቀድሞውኑ ለሌላ ተማሪ ተመዝግቧል።` });
       }
       student.studentId = trimmedId;
+      if (student.userId) {
+        await User.updateOne({ _id: student.userId }, { $set: { studentId: trimmedId } }).catch(() => {});
+      }
     }
 
     if (batch !== undefined) student.batch = batch ? batch.trim() : null;
