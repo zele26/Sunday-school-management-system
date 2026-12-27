@@ -3,6 +3,7 @@ const Resource = require('../../models/education/Resource');
 const Course = require('../../models/education/Course');
 const Student = require('../../models/Student');
 const Teacher = require('../../models/Teacher');
+const { deleteLocalFileByUrl } = require('../../utils/localFileStorage');
 
 const isAdminRole = (user) => {
   if (!user) return false;
@@ -530,6 +531,9 @@ exports.deleteResource = async (req, res) => {
       return res.status(403).json({ message: 'Not authorized to delete this resource' });
     }
 
+    if (resource.fileUrl) {
+      deleteLocalFileByUrl(resource.fileUrl);
+    }
     await Resource.findByIdAndDelete(req.params.id);
     res.json({ success: true, message: 'ግብአቱ ተሰርዟል (Resource deleted successfully)' });
   } catch (err) {

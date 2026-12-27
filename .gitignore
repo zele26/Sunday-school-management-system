@@ -138,3 +138,7 @@ dist
 # Vite logs files
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
+
+# Local VPS uploaded files (kept out of git)
+church-server/uploads/
+uploads/

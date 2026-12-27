@@ -104,6 +104,30 @@ const ExamsManagement = () => {
   const [notifyingId, setNotifyingId] = useState(null);
   const [togglingId, setTogglingId] = useState(null);
 
+  // AI Exam Generator Modal (Safe Draft-First Workflow)
+  const [showAiModal, setShowAiModal] = useState(false);
+  const [aiResources, setAiResources] = useState([]);
+  const [aiCourses, setAiCourses] = useState([]);
+  const [loadingAiSources, setLoadingAiSources] = useState(false);
+  const [aiGenerating, setAiGenerating] = useState(false);
+  const [showAllAiResources, setShowAllAiResources] = useState(false);
+  const [aiForm, setAiForm] = useState({
+    audience: 'Grade',
+    targetGrades: [],
+    targetShift: 'All',
+    course: '',
+    resourceIds: [],
+    customTitle: '',
+    customTopic: '',
+    quizType: 'Weekly Quiz',
+    questionCount: 10,
+    questionMix: 'mixed',
+    difficulty: 'medium',
+    language: 'amharic',
+    duration: 20,
+    passingMark: 50,
+  });
+
   useEffect(() => {
     fetchQuizzes();
   }, []);
@@ -135,9 +159,9 @@ const ExamsManagement = () => {
     setShowBuilder(true);
   };
 
-  const openEditModal = async (quiz) => {
+  const openEditModal = async (quiz, initialTab = 'info') => {
     setEditingId(quiz._id);
-    setBuilderTab('info');
+    setBuilderTab(initialTab);
     setShowBuilder(true);
     setLoadingEdit(true);
     try {
@@ -416,6 +440,141 @@ const ExamsManagement = () => {
     }
   };
 
+  const openAiGeneratorModal = async () => {
+    setAiForm({
+      audience: 'Grade',
+      targetGrades: selectedGrade !== 'all' ? [selectedGrade] : ['10ኛ ክፍል'],
+      targetShift: 'All',
+      course: '',
+      resourceIds: [],
+      customTitle: '',
+      customTopic: '',
+      quizType: 'Weekly Quiz',
+      questionCount: 10,
+      questionMix: 'mixed',
+      difficulty: 'medium',
+      language: 'amharic',
+      duration: 20,
+      passingMark: 50,
+    });
+    setShowAllAiResources(false);
+    setShowAiModal(true);
+
+    if (aiResources.length === 0 || aiCourses.length === 0) {
+      setLoadingAiSources(true);
+      try {
+        const [rRes, cRes] = await Promise.allSettled([
+          apiFetch('/api/resources/admin/all'),
+          apiFetch('/api/admin/courses'),
+        ]);
+        if (rRes.status === 'fulfilled' && rRes.value.ok) {
+          const rData = await rRes.value.json();
+          setAiResources(Array.isArray(rData) ? rData : []);
+        }
+        if (cRes.status === 'fulfilled' && cRes.value.ok) {
+          const cData = await cRes.value.json();
+          setAiCourses(Array.isArray(cData) ? cData : cData?.courses || []);
+        }
+      } catch (err) {
+        console.warn('Could not preload resources/courses for AI generator:', err);
+      } finally {
+        setLoadingAiSources(false);
+      }
+    }
+  };
+
+  const toggleAiGrade = (grade) => {
+    setAiForm((prev) => {
+      const exists = prev.targetGrades.includes(grade);
+      return {
+        ...prev,
+        targetGrades: exists
+          ? prev.targetGrades.filter((g) => g !== grade)
+          : [...prev.targetGrades, grade],
+      };
+    });
+  };
+
+  const toggleAiResource = (resId) => {
+    setAiForm((prev) => {
+      const exists = prev.resourceIds.includes(resId);
+      if (exists) {
+        return { ...prev, resourceIds: prev.resourceIds.filter((id) => id !== resId) };
+      }
+      if (prev.resourceIds.length >= 5) {
+        toast.info('በአንድ ጊዜ እስከ 5 ማቴሪያሎች ብቻ መምረጥ ይችላሉ');
+        return prev;
+      }
+      return { ...prev, resourceIds: [...prev.resourceIds, resId] };
+    });
+  };
+
+  const visibleAiResources = useMemo(() => {
+    if (showAllAiResources || aiForm.audience === 'All') return aiResources;
+    if (aiForm.audience === 'Course' && aiForm.course) {
+      return aiResources.filter((r) => String(r.course?._id || r.course || '') === String(aiForm.course));
+    }
+    if (aiForm.audience === 'Grade' && aiForm.targetGrades.length > 0) {
+      const selectedNums = new Set(
+        aiForm.targetGrades.map((g) => String(g).match(/\d+/)?.[0]).filter(Boolean)
+      );
+      return aiResources.filter((r) => {
+        if (r.audience === 'All') return true;
+        const rGrades = Array.isArray(r.targetGrades) && r.targetGrades.length > 0
+          ? r.targetGrades
+          : r.targetGrade
+          ? [r.targetGrade]
+          : r.course?.grade
+          ? [r.course.grade]
+          : [];
+        return rGrades.some((g) => selectedNums.has(String(g).match(/\d+/)?.[0]));
+      });
+    }
+    return aiResources;
+  }, [aiResources, aiForm.audience, aiForm.course, aiForm.targetGrades, showAllAiResources]);
+
+  const handleGenerateAiExam = async (e) => {
+    e.preventDefault();
+    if (aiForm.audience === 'Grade' && aiForm.targetGrades.length === 0) {
+      toast.error('እባክዎ ቢያንስ አንድ ክፍል ይምረጡ');
+      return;
+    }
+    if (aiForm.audience === 'Course' && !aiForm.course) {
+      toast.error('እባክዎ ኮርስ ይምረጡ');
+      return;
+    }
+    if (aiForm.resourceIds.length === 0 && !aiForm.customTopic.trim()) {
+      toast.error('እባክዎ ቢያንስ አንድ ማቴሪያል ይምረጡ ወይም ርዕሰ-ጉዳይ ይጻፉ');
+      return;
+    }
+
+    setAiGenerating(true);
+    try {
+      const res = await apiFetch('/api/quizzes/ai-generate', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...aiForm,
+          autoPublish: false, // Always save as Draft first so Admin can review & edit safely
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || 'በAI ፈተና ማዘጋጀት አልተሳካም');
+      }
+      toast.success(data.message || '✨ ረቂቅ ፈተና በAI ተዘጋጅቷል! ጥያቄዎችን ይገምግሙ።');
+      setShowAiModal(false);
+      await fetchQuizzes();
+      // Immediately open in the Visual Question Builder on the Questions tab for review & editing!
+      if (data.quiz) {
+        openEditModal(data.quiz, 'questions');
+      }
+    } catch (err) {
+      toast.error(err.message || 'በAI ፈተና ማዘጋጀት አልተሳካም');
+    } finally {
+      setAiGenerating(false);
+    }
+  };
+
   const handleSaveManualGrade = async (quizId, resultId) => {
     setSavingGrade(true);
     try {
@@ -476,13 +635,22 @@ const ExamsManagement = () => {
             በክፍል ደረጃ (1ኛ–12ኛ ክፍል) ፈተናዎችን ያዘጋጁ፣ ውጤቶችን ይከታተሉ እና በቴሌግራም ያሳውቁ
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openCreateModal}
-          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#1657b8] hover:bg-[#124796] text-white text-sm font-bold shadow-sm transition-all cursor-pointer"
-        >
-          <Plus className="w-4 h-4" /> አዲስ ፈተና ፍጠር
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={openAiGeneratorModal}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 text-slate-950 text-sm font-black shadow-sm transition-all cursor-pointer"
+          >
+            <Sparkles className="w-4 h-4" /> ✨ በAI ፈተና አዘጋጅ
+          </button>
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#1657b8] hover:bg-[#124796] text-white text-sm font-bold shadow-sm transition-all cursor-pointer"
+          >
+            <Plus className="w-4 h-4" /> አዲስ ፈተና ፍጠር
+          </button>
+        </div>
       </div>
 
       {/* KPI Strip */}
@@ -1413,6 +1581,313 @@ const ExamsManagement = () => {
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* ==================== AI EXAM GENERATOR MODAL (SAFE DRAFT-FIRST) ==================== */}
+      {showAiModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/75 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !aiGenerating) setShowAiModal(false);
+          }}
+        >
+          <form
+            onSubmit={handleGenerateAiExam}
+            className="w-full max-w-3xl max-h-[92vh] bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+          >
+            {/* Header */}
+            <div className="px-5 py-4 bg-gradient-to-r from-[#0f3470] via-[#1657b8] to-indigo-700 text-white flex items-center justify-between gap-3 shrink-0">
+              <div>
+                <h2 className="text-base sm:text-lg font-black flex items-center gap-2">
+                  <Sparkles className="w-5 h-5 text-amber-300" />
+                  ✨ በAI ከማቴሪያሎች ፈተና አዘጋጅ (AI Exam Generator)
+                </h2>
+                <p className="text-[11px] text-blue-100">
+                  AI የተጫኑትን PDF / መጻሕፍት / ማስታወሻዎች አንብቦ ረቂቅ ፈተና ያዘጋጃል — እርስዎ አርመው ያትሙታል!
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={aiGenerating}
+                onClick={() => setShowAiModal(false)}
+                className="p-1.5 rounded-lg bg-white/15 hover:bg-rose-500 text-white cursor-pointer disabled:opacity-40"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="flex-1 overflow-y-auto p-5 space-y-5">
+              {/* Step 1: Target Class / Course */}
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                    1. ፈተናው ለየትኛው ክፍል / ኮርስ ይዘጋጅ?
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {[
+                      { id: 'Grade', label: '🏫 በክፍል ደረጃ' },
+                      { id: 'Course', label: '📘 ለኮርስ' },
+                      { id: 'All', label: '🌍 ለሁሉም' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setAiForm((prev) => ({ ...prev, audience: opt.id }))}
+                        className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${
+                          aiForm.audience === opt.id
+                            ? 'bg-[#1657b8] text-white'
+                            : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {aiForm.audience === 'Grade' && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {GRADE_OPTIONS.map((g) => {
+                      const active = aiForm.targetGrades.includes(g);
+                      return (
+                        <button
+                          key={g}
+                          type="button"
+                          onClick={() => toggleAiGrade(g)}
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
+                            active
+                              ? 'bg-[#1657b8] text-white border-[#1657b8]'
+                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-[#1657b8]'
+                          }`}
+                        >
+                          {active ? '✓ ' : ''}
+                          {g}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {aiForm.audience === 'Course' && (
+                  <select
+                    value={aiForm.course}
+                    onChange={(e) => setAiForm((prev) => ({ ...prev, course: e.target.value }))}
+                    className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                  >
+                    <option value="">-- ኮርስ ይምረጡ --</option>
+                    {aiCourses.map((c) => (
+                      <option key={c._id} value={c._id}>
+                        {c.name} {c.grade ? `(${formatGradeAmharic(c.grade)})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              {/* Step 2: Select Uploaded Resources to Read */}
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                    2. AI የሚያነባቸውን ማቴሪያሎች ይምረጡ ({aiForm.resourceIds.length}/5 ተመርጧል)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowAllAiResources((v) => !v)}
+                    className="text-[11px] font-bold text-[#1657b8] dark:text-blue-400 hover:underline cursor-pointer"
+                  >
+                    {showAllAiResources ? 'የተመረጠውን ክፍል ብቻ አሳይ' : `ሁሉንም ማቴሪያሎች አሳይ (${aiResources.length})`}
+                  </button>
+                </div>
+
+                {loadingAiSources ? (
+                  <div className="p-6 text-center text-slate-400 text-xs">
+                    <Loader2 className="w-5 h-5 animate-spin mx-auto mb-1 text-[#1657b8]" />
+                    ማቴሪያሎች በመጫን ላይ ናቸው...
+                  </div>
+                ) : visibleAiResources.length === 0 ? (
+                  <div className="p-4 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-center text-xs text-slate-500">
+                    ለዚህ ክፍል የተጫነ ማቴሪያል አልተገኘም። ከታች ርዕሰ-ጉዳይ በመጻፍ ፈተና ማዘጋጀት ወይም «ሁሉንም ማቴሪያሎች አሳይ» መጫን ይችላሉ።
+                  </div>
+                ) : (
+                  <div className="grid sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-1">
+                    {visibleAiResources.map((r) => {
+                      const checked = aiForm.resourceIds.includes(r._id);
+                      return (
+                        <button
+                          key={r._id}
+                          type="button"
+                          onClick={() => toggleAiResource(r._id)}
+                          className={`text-left p-3 rounded-xl border transition-all flex items-start gap-2.5 cursor-pointer ${
+                            checked
+                              ? 'border-[#1657b8] bg-blue-50/80 dark:bg-blue-950/50 ring-2 ring-[#1657b8]/20'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/60 hover:border-[#1657b8]/50'
+                          }`}
+                        >
+                          <span
+                            className={`w-5 h-5 rounded-md flex items-center justify-center text-[11px] font-black shrink-0 mt-0.5 ${
+                              checked
+                                ? 'bg-[#1657b8] text-white'
+                                : 'bg-slate-100 dark:bg-slate-700 text-slate-400'
+                            }`}
+                          >
+                            {checked ? '✓' : ''}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                              {r.title}
+                            </p>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                              {r.resourceType} •{' '}
+                              {r.course?.name
+                                ? `📘 ${r.course.name}`
+                                : r.targetGrades?.length
+                                ? r.targetGrades.map(formatGradeAmharic).join('፣ ')
+                                : 'ሁሉም ክፍሎች'}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Step 3: Optional Custom Title & Topic/Instructions */}
+              <div className="grid sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    የፈተና ርዕስ (አማራጭ — ባዶ ከሆነ AI ይሰይመዋል)
+                  </label>
+                  <input
+                    type="text"
+                    value={aiForm.customTitle}
+                    onChange={(e) => setAiForm({ ...aiForm, customTitle: e.target.value })}
+                    placeholder="ለምሳሌ፡ የልሳነ ግእዝ ሳምንታዊ ፈተና 1"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    ልዩ ትኩረት / ርዕሰ-ጉዳይ (አማራጭ)
+                  </label>
+                  <input
+                    type="text"
+                    value={aiForm.customTopic}
+                    onChange={(e) => setAiForm({ ...aiForm, customTopic: e.target.value })}
+                    placeholder="ለምሳሌ፡ ከምዕራፍ 2 (ምስጢረ ጥምቀት) ላይ አተኩር"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                  />
+                </div>
+              </div>
+
+              {/* Step 4: Exam Settings */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    የጥያቄ ብዛት
+                  </label>
+                  <select
+                    value={aiForm.questionCount}
+                    onChange={(e) => setAiForm({ ...aiForm, questionCount: Number(e.target.value) })}
+                    className="w-full px-2.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold"
+                  >
+                    {[5, 10, 15, 20].map((n) => (
+                      <option key={n} value={n}>
+                        {n} ጥያቄዎች
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    የጥያቄ ዓይነት
+                  </label>
+                  <select
+                    value={aiForm.questionMix}
+                    onChange={(e) => setAiForm({ ...aiForm, questionMix: e.target.value })}
+                    className="w-full px-2.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold"
+                  >
+                    <option value="mixed">ምርጫ + እውነት/ሐሰት</option>
+                    <option value="mcq">ምርጫ ብቻ (MCQ)</option>
+                    <option value="all">ሁሉም (+ አጭር መልስ)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    ክብደት (Difficulty)
+                  </label>
+                  <select
+                    value={aiForm.difficulty}
+                    onChange={(e) => setAiForm({ ...aiForm, difficulty: e.target.value })}
+                    className="w-full px-2.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold"
+                  >
+                    <option value="easy">ቀላል (Easy)</option>
+                    <option value="medium">መካከለኛ (Medium)</option>
+                    <option value="hard">ከባድ (Hard)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    ቋንቋ (Language)
+                  </label>
+                  <select
+                    value={aiForm.language}
+                    onChange={(e) => setAiForm({ ...aiForm, language: e.target.value })}
+                    className="w-full px-2.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold"
+                  >
+                    <option value="amharic">አማርኛ (Amharic)</option>
+                    <option value="english">English</option>
+                    <option value="bilingual">አማርኛ + English</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Safe Draft Guarantee Banner */}
+              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
+                <span className="text-base leading-none">🛡️</span>
+                <div>
+                  <strong>ደህንነቱ የተጠበቀ ረቂቅ (Safe Draft Mode):</strong> ፈተናው በቅድሚያ ለተማሪዎች ሳይታይ እንደ{' '}
+                  <strong>ረቂቅ (Draft)</strong> ይቀመጣል እና ወዲያውኑ በጥያቄ ማስተካከያው ውስጥ ይከፈትልዎታል። ሁሉንም ጥያቄዎች አይተውና አርመው ሲጨርሱ በ1 ጠቅታ ያትሙታል!
+                </div>
+              </div>
+            </div>
+
+            {/* Footer */}
+            <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between gap-3 shrink-0">
+              <span className="text-[11px] text-slate-500 font-semibold">
+                {aiGenerating
+                  ? '🤖 AI ማቴሪያሎቹን በማንበብ ፈተናውን በማዘጋጀት ላይ ነው (10–25 ሰከንድ)...'
+                  : 'Powered by Google Gemini (Structured JSON)'}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={aiGenerating}
+                  onClick={() => setShowAiModal(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold cursor-pointer disabled:opacity-40"
+                >
+                  ሰርዝ
+                </button>
+                <button
+                  type="submit"
+                  disabled={aiGenerating}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 text-slate-950 text-xs font-black shadow-sm cursor-pointer disabled:opacity-60"
+                >
+                  {aiGenerating ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" />
+                  )}
+                  {aiGenerating ? 'በማዘጋጀት ላይ...' : '✨ ረቂቅ ፈተና አዘጋጅ'}
+                </button>
+              </div>
+            </div>
+          </form>
         </div>
       )}
     </div>

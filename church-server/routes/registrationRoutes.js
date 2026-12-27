@@ -7,7 +7,7 @@ const User = require('../models/User');
 const SystemSetting = require('../models/SystemSetting');
 const multer = require('multer');
 const upload = multer({ storage: multer.memoryStorage() });
-const cloudinary = require('../config/cloudinary');
+const { saveFileToDisk } = require('../utils/localFileStorage');
 
 // ---------- HELPERS ----------
 
@@ -297,18 +297,8 @@ router.post('/', upload.single('receipt'), async (req, res) => {
 
     let receiptUrl = req.body.receiptUrl || '';
     if (req.file) {
-      const b64 = Buffer.from(req.file.buffer).toString('base64');
-      const dataURI = `data:${req.file.mimetype};base64,${b64}`;
-      if (process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY) {
-        try {
-          const result = await cloudinary.uploader.upload(dataURI, { folder: 'receipts', resource_type: 'auto' });
-          receiptUrl = result.secure_url;
-        } catch (cErr) {
-          receiptUrl = dataURI;
-        }
-      } else {
-        receiptUrl = dataURI;
-      }
+      const saved = saveFileToDisk(req.file, 'receipts');
+      receiptUrl = saved.url;
     }
 
     const registrationNumber = await generateRegNumber();
@@ -446,22 +436,8 @@ const handleUploadReceipt = async (req, res) => {
   try {
     let receiptUrl = req.body?.receiptUrl || '';
     if (req.file) {
-      const b64 = Buffer.from(req.file.buffer).toString('base64');
-      const dataURI = `data:${req.file.mimetype};base64,${b64}`;
-      if (process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY) {
-        try {
-          const result = await cloudinary.uploader.upload(dataURI, {
-            folder: 'receipts',
-            resource_type: 'auto',
-          });
-          receiptUrl = result.secure_url;
-        } catch (cErr) {
-          console.error('Cloudinary receipt upload error, fallback to dataURI:', cErr.message);
-          receiptUrl = dataURI;
-        }
-      } else {
-        receiptUrl = dataURI;
-      }
+      const saved = saveFileToDisk(req.file, 'receipts');
+      receiptUrl = saved.url;
     }
 
     if (!receiptUrl && !req.file) {

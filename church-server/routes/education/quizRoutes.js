@@ -7,7 +7,9 @@ const Question = require('../../models/education/Question');
 const ExamResult = require('../../models/education/ExamResult');
 const Student = require('../../models/Student');
 const Course = require('../../models/education/Course');
+const Resource = require('../../models/education/Resource');
 const { sendMessageToGroups } = require('../../services/telegramBotService');
+const { generateExamFromResources } = require('../../services/aiExamGeneratorService');
 
 router.use(protect);
 
@@ -119,6 +121,122 @@ const sanitizeQuestionsInput = (questionsInput = [], quizId) => {
     })
     .filter(Boolean);
 };
+
+// ---------- Admin/Teacher: AI Generate Draft Exam from Uploaded Resources (Gemini Structured JSON) ----------
+router.post('/ai-generate', authorize(...ADMIN_TEACHER_ROLES), async (req, res) => {
+  try {
+    const {
+      audience = 'Grade',
+      targetGrades = [],
+      targetShift = 'All',
+      course = null,
+      resourceIds = [],
+      customTitle = '',
+      customTopic = '',
+      quizType = 'Weekly Quiz',
+      questionCount = 10,
+      questionMix = 'mixed',
+      difficulty = 'medium',
+      language = 'amharic',
+      duration = 20,
+      passingMark = 50,
+      maxAttempts = 1,
+      autoPublish = false,
+    } = req.body;
+
+    const cleanGrades = Array.isArray(targetGrades)
+      ? targetGrades.map((g) => String(g).trim()).filter(Boolean)
+      : [];
+
+    if (audience === 'Grade' && cleanGrades.length === 0) {
+      return res.status(400).json({ message: 'እባክዎ ቢያንስ አንድ ክፍል ይምረጡ (Please select at least one grade)' });
+    }
+    if (audience === 'Course' && !course) {
+      return res.status(400).json({ message: 'እባክዎ ኮርስ ይምረጡ (Please select a course)' });
+    }
+
+    const cleanResourceIds = Array.isArray(resourceIds) ? resourceIds.filter(Boolean) : [];
+    const resources = cleanResourceIds.length > 0
+      ? await Resource.find({ _id: { $in: cleanResourceIds } }).lean()
+      : [];
+
+    if (resources.length === 0 && !String(customTopic || '').trim()) {
+      return res.status(400).json({
+        message: 'እባክዎ ቢያንስ አንድ ማቴሪያል ይምረጡ ወይም የፈተናውን ርዕሰ-ጉዳይ ይጻፉ (Select at least one resource or enter a topic)',
+      });
+    }
+
+    let courseDoc = null;
+    if (audience === 'Course' && course) {
+      courseDoc = await Course.findById(course).select('name grade').lean();
+    }
+
+    const gradeLabel =
+      audience === 'All'
+        ? 'ሁሉም ክፍሎች (1ኛ–12ኛ ክፍል)'
+        : audience === 'Course' && courseDoc?.grade
+        ? courseDoc.grade
+        : cleanGrades.join('፣ ');
+
+    const generated = await generateExamFromResources({
+      resources,
+      gradeLabel,
+      courseName: courseDoc?.name || '',
+      customTitle: String(customTitle || '').trim(),
+      customTopic: String(customTopic || '').trim(),
+      quizType,
+      questionCount,
+      questionMix,
+      difficulty,
+      language,
+    });
+
+    // Save validated exam into MongoDB as Draft (published: false) by default so Admin can review & edit before publishing
+    const quiz = await Quiz.create({
+      title: String(customTitle || generated.title).trim(),
+      description: generated.description || (resources.length > 0 ? `በ ${resources.map((r) => r.title).join('፣ ')} መሠረት የተዘጋጀ ፈተና` : ''),
+      course: audience === 'Course' ? course : null,
+      audience,
+      targetGrades: audience === 'Grade' ? cleanGrades : [],
+      targetShift: targetShift || 'All',
+      quizType: quizType || 'Weekly Quiz',
+      duration: Math.max(0, Number(duration) || 0),
+      passingMark: Math.min(100, Math.max(0, Number(passingMark ?? 50))),
+      maxAttempts: Math.max(1, Number(maxAttempts) || 1),
+      showAnswersAfterSubmit: true,
+      published: Boolean(autoPublish), // Safe default: Draft (false)
+      createdBy: req.user._id,
+    });
+
+    const questionDocs = generated.questions.map((q, idx) => ({
+      quiz: quiz._id,
+      type: q.type,
+      text: q.text,
+      options: q.options || [],
+      correctAnswer: q.correctAnswer || '',
+      explanation: q.explanation || '',
+      points: Number(q.points) || 1,
+      order: idx,
+    }));
+
+    const createdQuestions = await Question.insertMany(questionDocs);
+    const totalPoints = createdQuestions.reduce((sum, q) => sum + (Number(q.points) || 1), 0);
+    quiz.maxScore = totalPoints;
+    await quiz.save();
+
+    res.status(201).json({
+      success: true,
+      quiz,
+      questions: createdQuestions,
+      sourcesUsed: generated.sourcesUsed,
+      modelUsed: generated.modelUsed,
+      message: `✨ ${createdQuestions.length} ጥያቄዎች ያሉት ረቂቅ ፈተና (Draft) በAI ተዘጋጅቷል — አርመው ማተም ይችላሉ!`,
+    });
+  } catch (err) {
+    console.error('AI Generate Exam error:', err);
+    res.status(500).json({ message: err.message || 'በAI ፈተና ማዘጋጀት አልተሳካም' });
+  }
+});
 
 // ---------- Admin/Teacher: create quiz (optionally with inline questions) ----------
 router.post('/', authorize(...ADMIN_TEACHER_ROLES), async (req, res) => {
@@ -320,7 +438,7 @@ router.delete('/:quizId', authorize(...ADMIN_TEACHER_ROLES), async (req, res) =>
 // ---------- Admin/Teacher: send 1-click Telegram Class Group notification ----------
 router.post('/:quizId/notify-telegram', authorize(...ADMIN_TEACHER_ROLES), async (req, res) => {
   try {
-    const quiz = await Quiz.findById(req.params.quizId);
+    const quiz = await Quiz.findById(req.params.quizId).populate('course', 'name grade');
     if (!quiz) return res.status(404).json({ message: 'Exam not found' });
 
     const questionCount = await Question.countDocuments({ quiz: quiz._id });
@@ -342,14 +460,22 @@ router.post('/:quizId/notify-telegram', authorize(...ADMIN_TEACHER_ROLES), async
       Weekend: 'የቅዳሜና እሁድ ፈረቃ',
     }[quiz.targetShift || 'All'];
 
-    const targetGrades = quiz.audience === 'Grade' && Array.isArray(quiz.targetGrades) && quiz.targetGrades.length > 0
-      ? quiz.targetGrades
-      : ['All'];
+    const targetGrades =
+      quiz.audience === 'Grade' && Array.isArray(quiz.targetGrades) && quiz.targetGrades.length > 0
+        ? quiz.targetGrades
+        : quiz.audience === 'Course' && quiz.course?.grade
+        ? [quiz.course.grade]
+        : ['All'];
 
-    const gradeLabel = targetGrades[0] === 'All' ? 'ሁሉም ክፍሎች' : targetGrades.join('፣ ');
+    const gradeLabel =
+      quiz.audience === 'Course' && quiz.course?.name
+        ? `${quiz.course.name}${quiz.course.grade ? ` (${quiz.course.grade})` : ''}`
+        : targetGrades[0] === 'All'
+        ? 'ሁሉም ክፍሎች'
+        : targetGrades.join('፣ ');
+
     const portalBase = (process.env.FRONTEND_URL || 'https://teklesawiros.org').replace(/\/+$/, '');
     const examUrl = `${portalBase}/dashboard/exams`;
-
     const durationText = quiz.duration > 0 ? `${quiz.duration} ደቂቃ` : 'ያለ ሰዓት ገደብ';
 
     const htmlMessage = [
@@ -372,7 +498,35 @@ router.post('/:quizId/notify-telegram', authorize(...ADMIN_TEACHER_ROLES), async
       .filter((line) => line !== null)
       .join('\n');
 
-    const sentCount = await sendMessageToGroups(targetGrades, htmlMessage, { parseMode: 'HTML' });
+    const tgShift =
+      quiz.targetShift && quiz.targetShift !== 'All'
+        ? String(quiz.targetShift).toLowerCase()
+        : null;
+
+    let sentCount = 0;
+    if (targetGrades[0] === 'All') {
+      const r = await sendMessageToGroups({
+        messageText: htmlMessage,
+        targetGrade: null,
+        targetShift: tgShift,
+        sendToGroups: true,
+        sendToDirectStudents: false,
+        parseMode: 'HTML',
+      }).catch(() => ({ sentGroups: 0 }));
+      sentCount += r?.sentGroups || 0;
+    } else {
+      for (const g of targetGrades) {
+        const r = await sendMessageToGroups({
+          messageText: htmlMessage,
+          targetGrade: g,
+          targetShift: tgShift,
+          sendToGroups: true,
+          sendToDirectStudents: false,
+          parseMode: 'HTML',
+        }).catch(() => ({ sentGroups: 0 }));
+        sentCount += r?.sentGroups || 0;
+      }
+    }
 
     if (sentCount > 0) {
       quiz.notifiedTelegram = true;
