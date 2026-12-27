@@ -281,8 +281,8 @@ const ResourcesManagement = () => {
   const handleFileUpload = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 25 * 1024 * 1024) {
-      toast.error('ፋይሉ ከ25MB በታች መሆን አለበት');
+    if (file.size > 50 * 1024 * 1024) {
+      toast.error('ፋይሉ ከ50MB በታች መሆን አለበት');
       return;
     }
     setUploadingFile(true);
@@ -470,7 +470,7 @@ const ResourcesManagement = () => {
     let skippedBig = 0;
 
     for (const file of incoming) {
-      if (file.size > 25 * 1024 * 1024) {
+      if (file.size > 50 * 1024 * 1024) {
         skippedBig++;
         continue;
       }
@@ -490,7 +490,7 @@ const ResourcesManagement = () => {
     }
 
     if (skippedBig > 0) {
-      toast.error(`${skippedBig} ፋይል(ሎች) ከ25MB በላይ ስለሆኑ አልተካተቱም`);
+      toast.error(`${skippedBig} ፋይል(ሎች) ከ50MB በላይ ስለሆኑ አልተካተቱም`);
     }
 
     setBulkItems((prev) => {
@@ -1112,7 +1112,7 @@ const ResourcesManagement = () => {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
                 <div className="space-y-1.5">
                   <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                    <Paperclip className="w-3.5 h-3.5 text-[#1657b8]" /> ፋይል ጫን (PDF / Book / Audio — እስከ 25MB)
+                    <Paperclip className="w-3.5 h-3.5 text-[#1657b8]" /> ፋይል ጫን (PDF / Book / Audio — እስከ 50MB)
                   </label>
                   <input
                     type="file"
@@ -1326,7 +1326,7 @@ const ResourcesManagement = () => {
                     2ሀ. ብዙ ፋይሎችን እዚህ ይጎትቱ ወይም ይምረጡ
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    PDF, Word, PPT, MP3, MP4, Images (እስከ 25MB በእያንዳንዱ)
+                    PDF, Word, PPT, MP3, MP4, Images (እስከ 50MB በእያንዳንዱ)
                   </p>
                   <label className="mt-1 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1657b8] hover:bg-[#124796] text-white text-xs font-bold cursor-pointer">
                     <Paperclip className="w-3.5 h-3.5" />
