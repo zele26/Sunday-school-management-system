@@ -981,20 +981,60 @@ router.get('/students/search', authorize('admin', 'teacher', 'attendance:scan'),
     const q = String(req.query.q || req.query.search || '').trim();
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 25, 1), 60);
     if (!q) {
-      return res.json({ success: true, data: [] });
+      return res.json({ success: true, data: [], students: [] });
     }
     const rx = new RegExp(escapeRegex(q), 'i');
     const tokens = q.split(/\s+/).filter(Boolean);
+
+    // Build Ethiopian phone regex variants so 09..., +2519..., 2519..., and 9... all match each other
+    const digitsOnly = q.replace(/\D/g, '');
+    let phoneCore = '';
+    if (digitsOnly.length >= 4) {
+      if (digitsOnly.startsWith('251') && digitsOnly.length > 3) {
+        phoneCore = digitsOnly.slice(3);
+      } else if (digitsOnly.startsWith('0') && digitsOnly.length > 1) {
+        phoneCore = digitsOnly.slice(1);
+      } else {
+        phoneCore = digitsOnly;
+      }
+    }
+    const phoneRx = phoneCore.length >= 4 ? new RegExp(escapeRegex(phoneCore), 'i') : null;
+
+    // Also match linked User accounts (fullName, email, phone) just like /api/admin/students
+    const userOr = [
+      { fullName: rx },
+      { email: rx },
+      { phone: rx },
+    ];
+    if (phoneRx) userOr.push({ phone: phoneRx });
+    const matchedUsers = await User.find({ $or: userOr }).select('_id').limit(40).lean().catch(() => []);
+    const matchedUserIds = matchedUsers.map((u) => u._id);
+
     const searchOr = [
       { firstName: rx },
       { middleName: rx },
       { lastName: rx },
       { christianName: rx },
       { studentId: rx },
+      { registrationNumber: rx },
+      { qrCode: rx },
       { studentPhone: rx },
       { contactPhone: rx },
-      { phone: rx },
+      { parentPhone: rx },
+      { emergencyPhone: rx },
     ];
+    if (phoneRx) {
+      searchOr.push(
+        { studentPhone: phoneRx },
+        { contactPhone: phoneRx },
+        { parentPhone: phoneRx },
+        { emergencyPhone: phoneRx }
+      );
+    }
+    if (matchedUserIds.length > 0) {
+      searchOr.push({ userId: { $in: matchedUserIds } });
+    }
+
     const query =
       tokens.length >= 2
         ? {
@@ -1008,7 +1048,10 @@ router.get('/students/search', authorize('admin', 'teacher', 'attendance:scan'),
                       { firstName: tRx },
                       { middleName: tRx },
                       { lastName: tRx },
+                      { christianName: tRx },
                       { studentId: tRx },
+                      { registrationNumber: tRx },
+                      { studentPhone: tRx },
                     ],
                   };
                 }),
@@ -1017,13 +1060,21 @@ router.get('/students/search', authorize('admin', 'teacher', 'attendance:scan'),
           }
         : { $or: searchOr };
 
-    const students = await StudentProfile.find(query)
-      .select('_id studentId firstName middleName lastName christianName grade batch shift studentType photoUrl')
+    const rawStudents = await Student.find(query)
+      .select(
+        '_id studentId registrationNumber firstName middleName lastName christianName grade batch shift studentType studentPhone contactPhone parentPhone photoUrl'
+      )
       .sort({ firstName: 1, middleName: 1 })
       .limit(limit)
       .lean();
 
-    res.json({ success: true, data: students });
+    const students = rawStudents.map((s) => ({
+      ...s,
+      fullName: [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' ').trim() || 'ተማሪ',
+      phone: s.studentPhone || s.contactPhone || s.parentPhone || '',
+    }));
+
+    res.json({ success: true, data: students, students });
   } catch (err) {
     console.error('Attendance student search error:', err);
     res.status(500).json({ success: false, message: err.message });
