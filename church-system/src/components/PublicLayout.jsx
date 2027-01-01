@@ -300,21 +300,28 @@ const PublicLayout = ({ children }) => {
               <ThemeToggle className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 min-h-[42px] min-w-[42px]" />
               <Link
                 href="/login"
-                className="px-5 py-2.5 rounded-xl bg-[#1e3a8a] hover:bg-[#163177] active:opacity-90 text-white font-black text-sm shadow-md hover:shadow-lg transition-all flex items-center space-x-2 space-x-reverse border border-blue-400/20 min-h-[42px]"
+                className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#1e3a8a] via-[#1d4ed8] to-[#1657b8] hover:from-[#163177] hover:to-[#1e3a8a] active:scale-[0.98] text-white font-black text-sm shadow-lg shadow-blue-900/25 hover:shadow-xl hover:shadow-blue-900/35 transition-all flex items-center gap-2 ring-1 ring-amber-400/40 min-h-[42px]"
               >
-                <span className="text-base">🔐</span>
+                <LogIn className="w-4 h-4 text-amber-300" />
                 <span>{t('login', 'ይግቡ')}</span>
               </Link>
             </div>
 
             {/* Mobile Menu Actions */}
-            <div className="lg:hidden flex items-center gap-2">
-              <LanguageToggle className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 min-h-[44px]" />
-              <ThemeToggle className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 min-h-[44px] min-w-[44px]" />
+            <div className="lg:hidden flex items-center gap-1.5 sm:gap-2">
+              <Link
+                href="/login"
+                className="px-3 py-2 rounded-xl bg-gradient-to-r from-[#1e3a8a] to-[#1657b8] hover:from-[#163177] hover:to-[#1e3a8a] active:scale-95 text-white font-black text-xs shadow-md shadow-blue-900/20 flex items-center gap-1.5 ring-1 ring-amber-400/40 min-h-[40px]"
+              >
+                <LogIn className="w-3.5 h-3.5 text-amber-300" />
+                <span>{t('login', 'ይግቡ')}</span>
+              </Link>
+              <LanguageToggle className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 min-h-[40px]" />
+              <ThemeToggle className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 min-h-[40px] min-w-[40px]" />
               <button
                 type="button"
                 onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-                className="p-2.5 rounded-xl text-slate-700 dark:text-slate-200 hover:text-[#1e3a8a] dark:hover:text-blue-400 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 focus:outline-none transition-all duration-200 min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer"
+                className="p-2 rounded-xl text-slate-700 dark:text-slate-200 hover:text-[#1e3a8a] dark:hover:text-blue-400 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 focus:outline-none transition-all duration-200 min-h-[40px] min-w-[40px] flex items-center justify-center cursor-pointer"
                 aria-label="Toggle Navigation"
               >
                 <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
