@@ -136,80 +136,77 @@ router.get('/', protect, authorize('admin'), async (req, res) => {
     const { search, grade, studentType, shift, page = 1, limit = 20 } = req.query;
     const query = {};
 
-    // Search by name (Student fields), ID/registration number, phone (09/+251 variants), or email/phone (User fields)
+    // Search by name (Student fields), ID/registration number (including last 4 digits), own studentPhone (7+ digits), or email (User fields)
     if (search && search.trim()) {
       const cleanSearch = search.trim();
       const s = cleanSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const digitsOnly = cleanSearch.replace(/\D/g, '');
-      const isNumericQuery = /^\d{1,8}$/.test(cleanSearch);
-      const trimmedLeadingZeros = isNumericQuery ? cleanSearch.replace(/^0+/, '') || '0' : '';
-      const idSuffixRx = isNumericQuery
-        ? new RegExp(`(?:^|[-_\\s/])0*${trimmedLeadingZeros.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i')
-        : null;
-      let phoneCore = '';
-      if (digitsOnly.length >= 4) {
+      const isPureDigits = /^\d+$/.test(cleanSearch);
+      // 1–5 digits => strictly Student ID / Registration Number trailing match (never match random phone numbers)
+      const isIdDigitsQuery = isPureDigits && cleanSearch.length >= 1 && cleanSearch.length <= 5;
+      // 7+ digits => student's OWN phone number only (never parent/emergency phones)
+      const isPhoneQuery = !isIdDigitsQuery && /^[\d\s+\-()]+$/.test(cleanSearch) && digitsOnly.length >= 7;
+
+      if (isIdDigitsQuery) {
+        const trimmedLeadingZeros = cleanSearch.replace(/^0+/, '') || '0';
+        const idSuffixRx = new RegExp(`(?:^|[-_\\s/])0*${trimmedLeadingZeros.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+        const idExactEndRx = new RegExp(`${s}$`, 'i');
+        query.$or = [
+          { studentId: { $regex: idExactEndRx } },
+          { studentId: { $regex: idSuffixRx } },
+        ];
+      } else if (isPhoneQuery) {
+        let phoneCore = digitsOnly;
         if (digitsOnly.startsWith('251') && digitsOnly.length > 3) phoneCore = digitsOnly.slice(3);
         else if (digitsOnly.startsWith('0') && digitsOnly.length > 1) phoneCore = digitsOnly.slice(1);
-        else phoneCore = digitsOnly;
-      }
-      const phoneCoreEsc = phoneCore.length >= 4 ? phoneCore.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '';
+        const phoneCoreEsc = phoneCore.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const phoneEndRx = new RegExp(`${phoneCoreEsc}$`, 'i');
+        const users = await User.find({ phone: phoneEndRx }).select('_id');
+        const userIds = users.map(u => u._id);
+        query.$or = [
+          { studentPhone: { $regex: s, $options: 'i' } },
+          { studentPhone: { $regex: phoneEndRx } },
+          ...(userIds.length > 0 ? [{ userId: { $in: userIds } }] : []),
+        ];
+      } else {
+        const users = await User.find({
+          $or: [
+            { fullName: { $regex: s, $options: 'i' } },
+            { email: { $regex: s, $options: 'i' } },
+          ],
+        }).select('_id');
+        const userIds = users.map(u => u._id);
 
-      // Find users matching name/email/phone
-      const userOr = [
-        { fullName: { $regex: s, $options: 'i' } },
-        { email: { $regex: s, $options: 'i' } },
-        { phone: { $regex: s, $options: 'i' } },
-      ];
-      if (phoneCoreEsc) userOr.push({ phone: { $regex: phoneCoreEsc, $options: 'i' } });
-      const users = await User.find({ $or: userOr }).select('_id');
-      const userIds = users.map(u => u._id);
+        const orConditions = [
+          { userId: { $in: userIds } },
+          { firstName: { $regex: s, $options: 'i' } },
+          { middleName: { $regex: s, $options: 'i' } },
+          { lastName: { $regex: s, $options: 'i' } },
+          { christianName: { $regex: s, $options: 'i' } },
+          { studentId: { $regex: s, $options: 'i' } },
+        ];
 
-      const orConditions = [
-        { userId: { $in: userIds } },
-        { firstName: { $regex: s, $options: 'i' } },
-        { middleName: { $regex: s, $options: 'i' } },
-        { lastName: { $regex: s, $options: 'i' } },
-        { christianName: { $regex: s, $options: 'i' } },
-        { studentId: { $regex: s, $options: 'i' } },
-        { registrationNumber: { $regex: s, $options: 'i' } },
-        { studentPhone: { $regex: s, $options: 'i' } },
-        { contactPhone: { $regex: s, $options: 'i' } },
-        { parentPhone: { $regex: s, $options: 'i' } },
-      ];
-      if (idSuffixRx) {
-        orConditions.push(
-          { studentId: { $regex: idSuffixRx } },
-          { registrationNumber: { $regex: idSuffixRx } }
-        );
-      }
-      if (phoneCoreEsc) {
-        orConditions.push(
-          { studentPhone: { $regex: phoneCoreEsc, $options: 'i' } },
-          { contactPhone: { $regex: phoneCoreEsc, $options: 'i' } },
-          { parentPhone: { $regex: phoneCoreEsc, $options: 'i' } }
-        );
-      }
+        // Support multi-word full name searches (e.g. "Abebe Kebede")
+        const tokens = cleanSearch.split(/\s+/).filter(Boolean);
+        if (tokens.length >= 2) {
+          orConditions.push({
+            $and: tokens.map((tok) => {
+              const tEsc = tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+              return {
+                $or: [
+                  { firstName: { $regex: tEsc, $options: 'i' } },
+                  { middleName: { $regex: tEsc, $options: 'i' } },
+                  { lastName: { $regex: tEsc, $options: 'i' } },
+                  { christianName: { $regex: tEsc, $options: 'i' } },
+                  { studentId: { $regex: tEsc, $options: 'i' } },
+                ],
+              };
+            }),
+          });
+        }
 
-      // Support multi-word full name searches (e.g. "Abebe Kebede")
-      const tokens = cleanSearch.split(/\s+/).filter(Boolean);
-      if (tokens.length >= 2) {
-        orConditions.push({
-          $and: tokens.map((tok) => {
-            const tEsc = tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            return {
-              $or: [
-                { firstName: { $regex: tEsc, $options: 'i' } },
-                { middleName: { $regex: tEsc, $options: 'i' } },
-                { lastName: { $regex: tEsc, $options: 'i' } },
-                { christianName: { $regex: tEsc, $options: 'i' } },
-                { studentId: { $regex: tEsc, $options: 'i' } },
-              ],
-            };
-          }),
-        });
+        query.$or = orConditions;
       }
-
-      query.$or = orConditions;
     }
 
     if (grade) query.grade = grade;
