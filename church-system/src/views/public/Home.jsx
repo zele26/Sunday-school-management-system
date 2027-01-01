@@ -98,11 +98,14 @@ const Home = () => {
             {/* LEFT: Clean Typography & Prominent Login CTA */}
             <div className="lg:col-span-6 text-center lg:text-left space-y-5">
               <FadeIn delay={0}>
-                <p className="text-xs font-extrabold uppercase tracking-widest text-amber-700 dark:text-amber-400">
-                  {isAmharic
-                    ? `ደብረ መድኃኒት መድኃኔዓለም • ${academicYear}`
-                    : `Debre Medhanit Medhanealem • ${academicYear}`}
-                </p>
+                <div className="inline-flex items-center justify-center lg:justify-start gap-2.5 max-w-lg mx-auto lg:mx-0">
+                  <span className="hidden lg:block w-6 h-0.5 rounded-full bg-amber-500 shrink-0" />
+                  <p className="text-[11px] sm:text-xs font-extrabold tracking-wide leading-relaxed text-amber-800 dark:text-amber-400">
+                    {isAmharic
+                      ? 'ማህደረ ስብሐት ቅድስት ልደታ ለማርያም ደብረ መድኃኒት መድኃኔዓለም አብያተ ክርስቲያን'
+                      : 'Mahdere Sibhat Kidist Lideta Lemaryam & Debre Medhanit Medhanealem Churches'}
+                  </p>
+                </div>
               </FadeIn>
 
               <FadeIn delay={0.05} className="space-y-3">
