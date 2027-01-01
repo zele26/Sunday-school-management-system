@@ -326,18 +326,34 @@ const QRScanner = () => {
 
     const qLower = q.toLowerCase();
     const tokens = qLower.split(/\s+/).filter(Boolean);
+    const qDigits = q.replace(/\D/g, '');
+    const qPhoneCore =
+      qDigits.length >= 4
+        ? qDigits.startsWith('251')
+          ? qDigits.slice(3)
+          : qDigits.startsWith('0')
+            ? qDigits.slice(1)
+            : qDigits
+        : '';
 
     // Instant local match against active session roster (0ms, works offline)
     const localMatches = (!manualMode && Array.isArray(sessionRoster) && sessionRoster.length > 0)
       ? sessionRoster
           .filter((r) => {
-            const haystack = `${r.name || ''} ${r.code || ''} ${r.phone || ''} ${r.grade || ''}`.toLowerCase();
-            return tokens.every((t) => haystack.includes(t));
+            const haystack = `${r.name || ''} ${r.code || ''} ${r.registrationNumber || ''} ${r.phone || ''} ${r.grade || ''}`.toLowerCase();
+            if (tokens.every((t) => haystack.includes(t))) return true;
+            if (qPhoneCore) {
+              const rPhoneDigits = String(r.phone || '').replace(/\D/g, '');
+              if (rPhoneDigits.includes(qPhoneCore)) return true;
+            }
+            return false;
           })
           .slice(0, 8)
           .map((r) => ({
             _id: r.studentId,
             studentId: r.code || '',
+            registrationNumber: r.registrationNumber || '',
+            phone: r.phone || '',
             fullName: r.name || '',
             grade: r.grade || '',
             statusInSession: r.status || 'Not Scanned Yet',
@@ -2305,7 +2321,7 @@ const QRScanner = () => {
             <div className="relative">
               <input
                 type="text"
-                placeholder={isAm ? 'የተማሪ ስም ወይም መለያ ቁጥር ይጻፉ...' : 'Search student by name or ID...'}
+                placeholder={isAm ? 'የተማሪ ስም፣ መለያ ቁጥር ወይም ስልክ ቁጥር ይጻፉ...' : 'Search student by name, ID, or phone...'}
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-800 dark:text-white"
@@ -2317,6 +2333,7 @@ const QRScanner = () => {
                     const displayName =
                       s.fullName || [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' ').trim();
                     const isAlreadyMarked = ['Present', 'Late', 'Excused'].includes(s.statusInSession);
+                    const phoneDisplay = s.phone || s.studentPhone || '';
                     return (
                       <div
                         key={s._id}
@@ -2338,7 +2355,8 @@ const QRScanner = () => {
                             )}
                           </div>
                           <span className="text-[10px] text-slate-400 font-mono">
-                            {s.studentId || '-'} • {formatGradeAmharic(s.grade || s.batch)}
+                            {s.studentId || s.registrationNumber || '-'} • {formatGradeAmharic(s.grade || s.batch)}
+                            {phoneDisplay ? ` • ${phoneDisplay}` : ''}
                           </span>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
