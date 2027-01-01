@@ -141,6 +141,11 @@ router.get('/', protect, authorize('admin'), async (req, res) => {
       const cleanSearch = search.trim();
       const s = cleanSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const digitsOnly = cleanSearch.replace(/\D/g, '');
+      const isNumericQuery = /^\d{1,8}$/.test(cleanSearch);
+      const trimmedLeadingZeros = isNumericQuery ? cleanSearch.replace(/^0+/, '') || '0' : '';
+      const idSuffixRx = isNumericQuery
+        ? new RegExp(`(?:^|[-_\\s/])0*${trimmedLeadingZeros.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i')
+        : null;
       let phoneCore = '';
       if (digitsOnly.length >= 4) {
         if (digitsOnly.startsWith('251') && digitsOnly.length > 3) phoneCore = digitsOnly.slice(3);
@@ -171,6 +176,12 @@ router.get('/', protect, authorize('admin'), async (req, res) => {
         { contactPhone: { $regex: s, $options: 'i' } },
         { parentPhone: { $regex: s, $options: 'i' } },
       ];
+      if (idSuffixRx) {
+        orConditions.push(
+          { studentId: { $regex: idSuffixRx } },
+          { registrationNumber: { $regex: idSuffixRx } }
+        );
+      }
       if (phoneCoreEsc) {
         orConditions.push(
           { studentPhone: { $regex: phoneCoreEsc, $options: 'i' } },

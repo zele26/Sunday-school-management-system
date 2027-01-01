@@ -988,6 +988,13 @@ router.get('/students/search', authorize('admin', 'teacher', 'attendance:scan'),
 
     // Build Ethiopian phone regex variants so 09..., +2519..., 2519..., and 9... all match each other
     const digitsOnly = q.replace(/\D/g, '');
+    const isNumericQuery = /^\d{1,8}$/.test(q);
+    const trimmedLeadingZeros = isNumericQuery ? q.replace(/^0+/, '') || '0' : '';
+    const idSuffixRx = isNumericQuery
+      ? new RegExp(`(?:^|[-_\\s/])0*${escapeRegex(trimmedLeadingZeros)}$`, 'i')
+      : null;
+    const idExactEndRx = isNumericQuery ? new RegExp(`${escapeRegex(q)}$`, 'i') : null;
+
     let phoneCore = '';
     if (digitsOnly.length >= 4) {
       if (digitsOnly.startsWith('251') && digitsOnly.length > 3) {
@@ -1023,6 +1030,13 @@ router.get('/students/search', authorize('admin', 'teacher', 'attendance:scan'),
       { parentPhone: rx },
       { emergencyPhone: rx },
     ];
+    if (idSuffixRx) {
+      searchOr.push(
+        { studentId: idSuffixRx },
+        { registrationNumber: idSuffixRx },
+        { qrCode: idSuffixRx }
+      );
+    }
     if (phoneRx) {
       searchOr.push(
         { studentPhone: phoneRx },
@@ -1060,15 +1074,32 @@ router.get('/students/search', authorize('admin', 'teacher', 'attendance:scan'),
           }
         : { $or: searchOr };
 
+    // Fetch a slightly wider candidate pool when searching by ID digits so exact trailing-ID matches rank #1
+    const fetchLimit = isNumericQuery ? Math.max(limit * 4, 60) : limit;
     const rawStudents = await Student.find(query)
       .select(
         '_id studentId registrationNumber firstName middleName lastName christianName grade batch shift studentType studentPhone contactPhone parentPhone photoUrl'
       )
       .sort({ firstName: 1, middleName: 1 })
-      .limit(limit)
+      .limit(fetchLimit)
       .lean();
 
-    const students = rawStudents.map((s) => ({
+    const qLower = q.toLowerCase();
+    const scoreStudent = (s) => {
+      const sid = String(s.studentId || '').trim().toLowerCase();
+      const reg = String(s.registrationNumber || '').trim().toLowerCase();
+      if (sid === qLower || reg === qLower) return 0;
+      if (idExactEndRx && (idExactEndRx.test(sid) || idExactEndRx.test(reg))) return 1;
+      if (idSuffixRx && (idSuffixRx.test(sid) || idSuffixRx.test(reg))) return 2;
+      if (sid.includes(qLower) || reg.includes(qLower)) return 3;
+      return 4;
+    };
+
+    const ranked = isNumericQuery
+      ? [...rawStudents].sort((a, b) => scoreStudent(a) - scoreStudent(b)).slice(0, limit)
+      : rawStudents.slice(0, limit);
+
+    const students = ranked.map((s) => ({
       ...s,
       fullName: [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' ').trim() || 'ተማሪ',
       phone: s.studentPhone || s.contactPhone || s.parentPhone || '',
