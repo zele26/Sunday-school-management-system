@@ -327,6 +327,12 @@ const QRScanner = () => {
     const qLower = q.toLowerCase();
     const tokens = qLower.split(/\s+/).filter(Boolean);
     const qDigits = q.replace(/\D/g, '');
+    const isNumericQuery = /^\d{1,8}$/.test(q);
+    const qTrimmedZeros = isNumericQuery ? q.replace(/^0+/, '') || '0' : '';
+    const idSuffixRx = isNumericQuery
+      ? new RegExp(`(?:^|[-_\\s/])0*${qTrimmedZeros}$`, 'i')
+      : null;
+    const idExactEndRx = isNumericQuery ? new RegExp(`${q}$`, 'i') : null;
     const qPhoneCore =
       qDigits.length >= 4
         ? qDigits.startsWith('251')
@@ -336,11 +342,24 @@ const QRScanner = () => {
             : qDigits
         : '';
 
-    // Instant local match against active session roster (0ms, works offline)
+    const rankMatch = (codeVal, regVal) => {
+      const code = String(codeVal || '').trim().toLowerCase();
+      const reg = String(regVal || '').trim().toLowerCase();
+      if (code === qLower || reg === qLower) return 0;
+      if (idExactEndRx && (idExactEndRx.test(code) || idExactEndRx.test(reg))) return 1;
+      if (idSuffixRx && (idSuffixRx.test(code) || idSuffixRx.test(reg))) return 2;
+      if (code.includes(qLower) || reg.includes(qLower)) return 3;
+      return 4;
+    };
+
+    // Instant local match against active session roster (0ms, works offline, prioritizes last-4-digit Student ID matches!)
     const localMatches = (!manualMode && Array.isArray(sessionRoster) && sessionRoster.length > 0)
       ? sessionRoster
           .filter((r) => {
-            const haystack = `${r.name || ''} ${r.code || ''} ${r.registrationNumber || ''} ${r.phone || ''} ${r.grade || ''}`.toLowerCase();
+            const code = String(r.code || '');
+            const reg = String(r.registrationNumber || '');
+            if (idSuffixRx && (idSuffixRx.test(code) || idSuffixRx.test(reg))) return true;
+            const haystack = `${r.name || ''} ${code} ${reg} ${r.phone || ''} ${r.grade || ''}`.toLowerCase();
             if (tokens.every((t) => haystack.includes(t))) return true;
             if (qPhoneCore) {
               const rPhoneDigits = String(r.phone || '').replace(/\D/g, '');
@@ -348,6 +367,7 @@ const QRScanner = () => {
             }
             return false;
           })
+          .sort((a, b) => rankMatch(a.code, a.registrationNumber) - rankMatch(b.code, b.registrationNumber))
           .slice(0, 8)
           .map((r) => ({
             _id: r.studentId,
@@ -389,6 +409,9 @@ const QRScanner = () => {
               fullName: [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' ').trim(),
               fromRoster: false,
             });
+          }
+          if (isNumericQuery) {
+            merged.sort((a, b) => rankMatch(a.studentId, a.registrationNumber) - rankMatch(b.studentId, b.registrationNumber));
           }
           setSearchResults(merged.slice(0, 8));
         } else if (!cancelled && localMatches.length === 0) {
@@ -961,20 +984,35 @@ const QRScanner = () => {
   }, [sessionRoster]);
 
   const filteredSessionRoster = useMemo(() => {
-    return sessionRoster.filter((s) => {
+    const q = rosterSearch.trim().toLowerCase();
+    const isNum = /^\d{1,8}$/.test(q);
+    const trimmedZeros = isNum ? q.replace(/^0+/, '') || '0' : '';
+    const suffixRx = isNum ? new RegExp(`(?:^|[-_\\s/])0*${trimmedZeros}$`, 'i') : null;
+
+    const list = sessionRoster.filter((s) => {
       const matchesStatus =
         rosterStatusFilter === 'all' ||
         (rosterStatusFilter === 'unscanned'
           ? s.status === 'Not Scanned Yet'
           : s.status === rosterStatusFilter);
-      const q = rosterSearch.trim().toLowerCase();
       const matchesSearch =
         !q ||
         s.name?.toLowerCase().includes(q) ||
         s.code?.toLowerCase().includes(q) ||
-        s.phone?.toLowerCase().includes(q);
+        s.registrationNumber?.toLowerCase().includes(q) ||
+        s.phone?.toLowerCase().includes(q) ||
+        (suffixRx && (suffixRx.test(String(s.code || '')) || suffixRx.test(String(s.registrationNumber || ''))));
       return matchesStatus && matchesSearch;
     });
+
+    if (isNum && suffixRx) {
+      return [...list].sort((a, b) => {
+        const aHit = suffixRx.test(String(a.code || '')) || suffixRx.test(String(a.registrationNumber || '')) ? 0 : 1;
+        const bHit = suffixRx.test(String(b.code || '')) || suffixRx.test(String(b.registrationNumber || '')) ? 0 : 1;
+        return aHit - bHit;
+      });
+    }
+    return list;
   }, [sessionRoster, rosterSearch, rosterStatusFilter]);
 
   // Process Attendance Record (Session Mode or Fallback)
@@ -2311,20 +2349,37 @@ const QRScanner = () => {
 
           {/* Manual Student Search & Check-In */}
           <div className="bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3">
-            <div className="flex items-center gap-2">
-              <Search className="w-4 h-4 text-[#0f4c9c]" />
-              <h4 className="text-xs font-black text-slate-900 dark:text-white">
-                {isAm ? 'ተማሪ በስም ፈልገህ መዝግብ (Manual Check-In)' : 'Manual Student Check-In'}
-              </h4>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <Search className="w-4 h-4 text-[#0f4c9c]" />
+                <h4 className="text-xs font-black text-slate-900 dark:text-white">
+                  {isAm
+                    ? 'በስም ወይም በመታወቂያ ቁጥር ፈልገህ መዝግብ (Manual Check-In)'
+                    : 'Search by Name or Student ID (Manual Check-In)'}
+                </h4>
+              </div>
+              <span className="px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/60 border border-blue-200/70 dark:border-blue-800 text-[10px] font-bold text-[#1e3a8a] dark:text-blue-300 font-mono">
+                {isAm ? 'የመጨረሻ 4 ቁጥር ይሰራል (0042)' : 'Last 4 digits supported'}
+              </span>
             </div>
 
             <div className="relative">
               <input
                 type="text"
-                placeholder={isAm ? 'የተማሪ ስም፣ መለያ ቁጥር ወይም ስልክ ቁጥር ይጻፉ...' : 'Search student by name, ID, or phone...'}
+                placeholder={
+                  isAm
+                    ? 'ስም፣ የመታወቂያ የመጨረሻ 4 ቁጥር (ምሳሌ: 0042) ወይም ስልክ ቁጥር ይጻፉ...'
+                    : 'Type name, last 4 ID digits (e.g. 0042), full ID, or phone...'
+                }
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-800 dark:text-white"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && searchResults.length === 1) {
+                    e.preventDefault();
+                    handleManualStudentCheckIn(searchResults[0], 'Present');
+                  }
+                }}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-800 dark:text-white focus:ring-2 focus:ring-[#1e3a8a]/30 focus:border-[#1e3a8a] outline-none"
               />
 
               {searchResults.length > 0 && (
@@ -2334,6 +2389,9 @@ const QRScanner = () => {
                       s.fullName || [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' ').trim();
                     const isAlreadyMarked = ['Present', 'Late', 'Excused'].includes(s.statusInSession);
                     const phoneDisplay = s.phone || s.studentPhone || '';
+                    const idDisplay = s.studentId || s.registrationNumber || '';
+                    const idPrefix = idDisplay.length > 4 ? idDisplay.slice(0, -4) : '';
+                    const idLast4 = idDisplay.length > 4 ? idDisplay.slice(-4) : idDisplay;
                     return (
                       <div
                         key={s._id}
@@ -2354,10 +2412,18 @@ const QRScanner = () => {
                               </span>
                             )}
                           </div>
-                          <span className="text-[10px] text-slate-400 font-mono">
-                            {s.studentId || s.registrationNumber || '-'} • {formatGradeAmharic(s.grade || s.batch)}
-                            {phoneDisplay ? ` • ${phoneDisplay}` : ''}
-                          </span>
+                          <div className="flex items-center gap-1.5 flex-wrap mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                            {idDisplay ? (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono">
+                                <span className="text-slate-400">{idPrefix}</span>
+                                <span className="font-black text-[#1e3a8a] dark:text-amber-300">{idLast4}</span>
+                              </span>
+                            ) : (
+                              <span className="font-mono">-</span>
+                            )}
+                            <span>• {formatGradeAmharic(s.grade || s.batch)}</span>
+                            {phoneDisplay ? <span className="font-mono">• {phoneDisplay}</span> : null}
+                          </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button
