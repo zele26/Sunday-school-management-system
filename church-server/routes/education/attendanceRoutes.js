@@ -985,100 +985,98 @@ router.get('/students/search', authorize('admin', 'teacher', 'attendance:scan'),
     }
     const rx = new RegExp(escapeRegex(q), 'i');
     const tokens = q.split(/\s+/).filter(Boolean);
-
-    // Build Ethiopian phone regex variants so 09..., +2519..., 2519..., and 9... all match each other
     const digitsOnly = q.replace(/\D/g, '');
-    const isNumericQuery = /^\d{1,8}$/.test(q);
-    const trimmedLeadingZeros = isNumericQuery ? q.replace(/^0+/, '') || '0' : '';
-    const idSuffixRx = isNumericQuery
+    const isPureDigits = /^\d+$/.test(q);
+    // 1–5 pure digits (e.g. "0001", "0116", "42") => ALWAYS Student ID suffix search ONLY (never match phone numbers!)
+    const isIdDigitsQuery = isPureDigits && q.length >= 1 && q.length <= 5;
+    // 7+ digits (e.g. "0926871984", "+251926871984", "926871984") => Student's OWN phone number search ONLY (never parent/emergency phones!)
+    const isPhoneQuery = !isIdDigitsQuery && /^[\d\s+\-()]+$/.test(q) && digitsOnly.length >= 7;
+
+    const trimmedLeadingZeros = isIdDigitsQuery ? q.replace(/^0+/, '') || '0' : '';
+    const idSuffixRx = isIdDigitsQuery
       ? new RegExp(`(?:^|[-_\\s/])0*${escapeRegex(trimmedLeadingZeros)}$`, 'i')
       : null;
-    const idExactEndRx = isNumericQuery ? new RegExp(`${escapeRegex(q)}$`, 'i') : null;
+    const idExactEndRx = isIdDigitsQuery ? new RegExp(`${escapeRegex(q)}$`, 'i') : null;
 
-    let phoneCore = '';
-    if (digitsOnly.length >= 4) {
+    let query;
+    if (isIdDigitsQuery) {
+      // Strictly match ONLY Student ID ending with these digits — zero unrelated phone or registrationNumber matches!
+      query = {
+        $or: [
+          { studentId: idExactEndRx },
+          { studentId: idSuffixRx },
+        ],
+      };
+    } else if (isPhoneQuery) {
+      // Match ONLY the student's own phone number (studentPhone or linked User.phone) — never parent/emergency contact phones!
+      let phoneCore = digitsOnly;
       if (digitsOnly.startsWith('251') && digitsOnly.length > 3) {
         phoneCore = digitsOnly.slice(3);
       } else if (digitsOnly.startsWith('0') && digitsOnly.length > 1) {
         phoneCore = digitsOnly.slice(1);
-      } else {
-        phoneCore = digitsOnly;
       }
-    }
-    const phoneRx = phoneCore.length >= 4 ? new RegExp(escapeRegex(phoneCore), 'i') : null;
+      const phoneRx = new RegExp(`${escapeRegex(phoneCore)}$`, 'i');
+      const matchedUsers = await User.find({ phone: phoneRx }).select('_id').limit(20).lean().catch(() => []);
+      const matchedUserIds = matchedUsers.map((u) => u._id);
 
-    // Also match linked User accounts (fullName, email, phone) just like /api/admin/students
-    const userOr = [
-      { fullName: rx },
-      { email: rx },
-      { phone: rx },
-    ];
-    if (phoneRx) userOr.push({ phone: phoneRx });
-    const matchedUsers = await User.find({ $or: userOr }).select('_id').limit(40).lean().catch(() => []);
-    const matchedUserIds = matchedUsers.map((u) => u._id);
-
-    const searchOr = [
-      { firstName: rx },
-      { middleName: rx },
-      { lastName: rx },
-      { christianName: rx },
-      { studentId: rx },
-      { registrationNumber: rx },
-      { qrCode: rx },
-      { studentPhone: rx },
-      { contactPhone: rx },
-      { parentPhone: rx },
-      { emergencyPhone: rx },
-    ];
-    if (idSuffixRx) {
-      searchOr.push(
-        { studentId: idSuffixRx },
-        { registrationNumber: idSuffixRx },
-        { qrCode: idSuffixRx }
-      );
-    }
-    if (phoneRx) {
-      searchOr.push(
+      const phoneOr = [
+        { studentPhone: rx },
         { studentPhone: phoneRx },
-        { contactPhone: phoneRx },
-        { parentPhone: phoneRx },
-        { emergencyPhone: phoneRx }
-      );
-    }
-    if (matchedUserIds.length > 0) {
-      searchOr.push({ userId: { $in: matchedUserIds } });
+      ];
+      if (matchedUserIds.length > 0) {
+        phoneOr.push({ userId: { $in: matchedUserIds } });
+      }
+      query = { $or: phoneOr };
+    } else {
+      // Name or full alphanumeric Student ID (e.g. "TKR-2019-0001" or "ዘላለም ፍስሐ")
+      const matchedUsers = await User.find({
+        $or: [{ fullName: rx }, { email: rx }],
+      })
+        .select('_id')
+        .limit(40)
+        .lean()
+        .catch(() => []);
+      const matchedUserIds = matchedUsers.map((u) => u._id);
+
+      const searchOr = [
+        { firstName: rx },
+        { middleName: rx },
+        { lastName: rx },
+        { christianName: rx },
+        { studentId: rx },
+      ];
+      if (matchedUserIds.length > 0) {
+        searchOr.push({ userId: { $in: matchedUserIds } });
+      }
+
+      query =
+        tokens.length >= 2
+          ? {
+              $or: [
+                ...searchOr,
+                {
+                  $and: tokens.map((tok) => {
+                    const tRx = new RegExp(escapeRegex(tok), 'i');
+                    return {
+                      $or: [
+                        { firstName: tRx },
+                        { middleName: tRx },
+                        { lastName: tRx },
+                        { christianName: tRx },
+                        { studentId: tRx },
+                      ],
+                    };
+                  }),
+                },
+              ],
+            }
+          : { $or: searchOr };
     }
 
-    const query =
-      tokens.length >= 2
-        ? {
-            $or: [
-              ...searchOr,
-              {
-                $and: tokens.map((tok) => {
-                  const tRx = new RegExp(escapeRegex(tok), 'i');
-                  return {
-                    $or: [
-                      { firstName: tRx },
-                      { middleName: tRx },
-                      { lastName: tRx },
-                      { christianName: tRx },
-                      { studentId: tRx },
-                      { registrationNumber: tRx },
-                      { studentPhone: tRx },
-                    ],
-                  };
-                }),
-              },
-            ],
-          }
-        : { $or: searchOr };
-
-    // Fetch a slightly wider candidate pool when searching by ID digits so exact trailing-ID matches rank #1
-    const fetchLimit = isNumericQuery ? Math.max(limit * 4, 60) : limit;
+    const fetchLimit = isIdDigitsQuery ? Math.max(limit * 4, 50) : limit;
     const rawStudents = await Student.find(query)
       .select(
-        '_id studentId registrationNumber firstName middleName lastName christianName grade batch shift studentType studentPhone contactPhone parentPhone photoUrl'
+        '_id studentId firstName middleName lastName christianName grade batch shift studentType studentPhone photoUrl'
       )
       .sort({ firstName: 1, middleName: 1 })
       .limit(fetchLimit)
@@ -1087,22 +1085,21 @@ router.get('/students/search', authorize('admin', 'teacher', 'attendance:scan'),
     const qLower = q.toLowerCase();
     const scoreStudent = (s) => {
       const sid = String(s.studentId || '').trim().toLowerCase();
-      const reg = String(s.registrationNumber || '').trim().toLowerCase();
-      if (sid === qLower || reg === qLower) return 0;
-      if (idExactEndRx && (idExactEndRx.test(sid) || idExactEndRx.test(reg))) return 1;
-      if (idSuffixRx && (idSuffixRx.test(sid) || idSuffixRx.test(reg))) return 2;
-      if (sid.includes(qLower) || reg.includes(qLower)) return 3;
+      if (sid === qLower) return 0;
+      if (idExactEndRx && idExactEndRx.test(sid)) return 1;
+      if (idSuffixRx && idSuffixRx.test(sid)) return 2;
+      if (sid.includes(qLower)) return 3;
       return 4;
     };
 
-    const ranked = isNumericQuery
+    const ranked = isIdDigitsQuery
       ? [...rawStudents].sort((a, b) => scoreStudent(a) - scoreStudent(b)).slice(0, limit)
       : rawStudents.slice(0, limit);
 
     const students = ranked.map((s) => ({
       ...s,
       fullName: [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' ').trim() || 'ተማሪ',
-      phone: s.studentPhone || s.contactPhone || s.parentPhone || '',
+      phone: s.studentPhone || '',
     }));
 
     res.json({ success: true, data: students, students });

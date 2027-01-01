@@ -327,52 +327,60 @@ const QRScanner = () => {
     const qLower = q.toLowerCase();
     const tokens = qLower.split(/\s+/).filter(Boolean);
     const qDigits = q.replace(/\D/g, '');
-    const isNumericQuery = /^\d{1,8}$/.test(q);
-    const qTrimmedZeros = isNumericQuery ? q.replace(/^0+/, '') || '0' : '';
-    const idSuffixRx = isNumericQuery
+    const isPureDigits = /^\d+$/.test(q);
+    // 1–5 pure digits (e.g. "0001", "0116", "42") => STRICTLY match Student ID / Registration Number ending (never phone numbers!)
+    const isIdDigitsQuery = isPureDigits && q.length >= 1 && q.length <= 5;
+    // 7+ digits => Student's own phone number search
+    const isPhoneQuery = !isIdDigitsQuery && /^[\d\s+\-()]+$/.test(q) && qDigits.length >= 7;
+
+    const qTrimmedZeros = isIdDigitsQuery ? q.replace(/^0+/, '') || '0' : '';
+    const idSuffixRx = isIdDigitsQuery
       ? new RegExp(`(?:^|[-_\\s/])0*${qTrimmedZeros}$`, 'i')
       : null;
-    const idExactEndRx = isNumericQuery ? new RegExp(`${q}$`, 'i') : null;
-    const qPhoneCore =
-      qDigits.length >= 4
-        ? qDigits.startsWith('251')
-          ? qDigits.slice(3)
-          : qDigits.startsWith('0')
-            ? qDigits.slice(1)
-            : qDigits
-        : '';
+    const idExactEndRx = isIdDigitsQuery ? new RegExp(`${q}$`, 'i') : null;
+    const qPhoneCore = isPhoneQuery
+      ? qDigits.startsWith('251')
+        ? qDigits.slice(3)
+        : qDigits.startsWith('0')
+          ? qDigits.slice(1)
+          : qDigits
+      : '';
 
-    const rankMatch = (codeVal, regVal) => {
+    const rankMatch = (codeVal) => {
       const code = String(codeVal || '').trim().toLowerCase();
-      const reg = String(regVal || '').trim().toLowerCase();
-      if (code === qLower || reg === qLower) return 0;
-      if (idExactEndRx && (idExactEndRx.test(code) || idExactEndRx.test(reg))) return 1;
-      if (idSuffixRx && (idSuffixRx.test(code) || idSuffixRx.test(reg))) return 2;
-      if (code.includes(qLower) || reg.includes(qLower)) return 3;
+      if (code === qLower) return 0;
+      if (idExactEndRx && idExactEndRx.test(code)) return 1;
+      if (idSuffixRx && idSuffixRx.test(code)) return 2;
+      if (code.includes(qLower)) return 3;
       return 4;
     };
 
-    // Instant local match against active session roster (0ms, works offline, prioritizes last-4-digit Student ID matches!)
+    // Instant local match against active session roster (0ms, works offline):
+    // - 2–5 digits: ONLY match studentId suffix (never registrationNumber or phone!)
+    // - 7+ digits: ONLY match student's own phone number ending
+    // - Text / Full ID: match name or studentId
     const localMatches = (!manualMode && Array.isArray(sessionRoster) && sessionRoster.length > 0)
       ? sessionRoster
           .filter((r) => {
             const code = String(r.code || '');
-            const reg = String(r.registrationNumber || '');
-            if (idSuffixRx && (idSuffixRx.test(code) || idSuffixRx.test(reg))) return true;
-            const haystack = `${r.name || ''} ${code} ${reg} ${r.phone || ''} ${r.grade || ''}`.toLowerCase();
-            if (tokens.every((t) => haystack.includes(t))) return true;
-            if (qPhoneCore) {
-              const rPhoneDigits = String(r.phone || '').replace(/\D/g, '');
-              if (rPhoneDigits.includes(qPhoneCore)) return true;
+            if (isIdDigitsQuery) {
+              return (
+                (idExactEndRx && idExactEndRx.test(code)) ||
+                (idSuffixRx && idSuffixRx.test(code))
+              );
             }
-            return false;
+            if (isPhoneQuery) {
+              const rPhoneDigits = String(r.phone || '').replace(/\D/g, '');
+              return Boolean(qPhoneCore && rPhoneDigits.endsWith(qPhoneCore));
+            }
+            const haystack = `${r.name || ''} ${code} ${r.grade || ''}`.toLowerCase();
+            return tokens.every((t) => haystack.includes(t));
           })
-          .sort((a, b) => rankMatch(a.code, a.registrationNumber) - rankMatch(b.code, b.registrationNumber))
+          .sort((a, b) => rankMatch(a.code) - rankMatch(b.code))
           .slice(0, 8)
           .map((r) => ({
             _id: r.studentId,
             studentId: r.code || '',
-            registrationNumber: r.registrationNumber || '',
             phone: r.phone || '',
             fullName: r.name || '',
             grade: r.grade || '',
@@ -410,8 +418,8 @@ const QRScanner = () => {
               fromRoster: false,
             });
           }
-          if (isNumericQuery) {
-            merged.sort((a, b) => rankMatch(a.studentId, a.registrationNumber) - rankMatch(b.studentId, b.registrationNumber));
+          if (isIdDigitsQuery) {
+            merged.sort((a, b) => rankMatch(a.studentId) - rankMatch(b.studentId));
           }
           setSearchResults(merged.slice(0, 8));
         } else if (!cancelled && localMatches.length === 0) {
@@ -985,9 +993,10 @@ const QRScanner = () => {
 
   const filteredSessionRoster = useMemo(() => {
     const q = rosterSearch.trim().toLowerCase();
-    const isNum = /^\d{1,8}$/.test(q);
-    const trimmedZeros = isNum ? q.replace(/^0+/, '') || '0' : '';
-    const suffixRx = isNum ? new RegExp(`(?:^|[-_\\s/])0*${trimmedZeros}$`, 'i') : null;
+    const isIdDigits = /^\d{1,5}$/.test(q);
+    const trimmedZeros = isIdDigits ? q.replace(/^0+/, '') || '0' : '';
+    const suffixRx = isIdDigits ? new RegExp(`(?:^|[-_\\s/])0*${trimmedZeros}$`, 'i') : null;
+    const exactEndRx = isIdDigits ? new RegExp(`${q}$`, 'i') : null;
 
     const list = sessionRoster.filter((s) => {
       const matchesStatus =
@@ -995,20 +1004,25 @@ const QRScanner = () => {
         (rosterStatusFilter === 'unscanned'
           ? s.status === 'Not Scanned Yet'
           : s.status === rosterStatusFilter);
+      if (!q) return matchesStatus;
+      if (isIdDigits) {
+        const code = String(s.code || '');
+        const hit =
+          (exactEndRx && exactEndRx.test(code)) ||
+          (suffixRx && suffixRx.test(code));
+        return matchesStatus && Boolean(hit);
+      }
       const matchesSearch =
-        !q ||
         s.name?.toLowerCase().includes(q) ||
         s.code?.toLowerCase().includes(q) ||
-        s.registrationNumber?.toLowerCase().includes(q) ||
-        s.phone?.toLowerCase().includes(q) ||
-        (suffixRx && (suffixRx.test(String(s.code || '')) || suffixRx.test(String(s.registrationNumber || ''))));
+        s.phone?.toLowerCase().includes(q);
       return matchesStatus && matchesSearch;
     });
 
-    if (isNum && suffixRx) {
+    if (isIdDigits && exactEndRx) {
       return [...list].sort((a, b) => {
-        const aHit = suffixRx.test(String(a.code || '')) || suffixRx.test(String(a.registrationNumber || '')) ? 0 : 1;
-        const bHit = suffixRx.test(String(b.code || '')) || suffixRx.test(String(b.registrationNumber || '')) ? 0 : 1;
+        const aHit = exactEndRx.test(String(a.code || '')) ? 0 : 1;
+        const bHit = exactEndRx.test(String(b.code || '')) ? 0 : 1;
         return aHit - bHit;
       });
     }
@@ -2389,7 +2403,7 @@ const QRScanner = () => {
                       s.fullName || [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' ').trim();
                     const isAlreadyMarked = ['Present', 'Late', 'Excused'].includes(s.statusInSession);
                     const phoneDisplay = s.phone || s.studentPhone || '';
-                    const idDisplay = s.studentId || s.registrationNumber || '';
+                    const idDisplay = s.studentId || '';
                     const idPrefix = idDisplay.length > 4 ? idDisplay.slice(0, -4) : '';
                     const idLast4 = idDisplay.length > 4 ? idDisplay.slice(-4) : idDisplay;
                     return (
