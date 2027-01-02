@@ -508,6 +508,16 @@ const StudentExams = () => {
                       </div>
                     </div>
 
+                    {/* Optional Schedule Window Banner */}
+                    {(q.startDate || q.endDate) && (
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold text-slate-600 dark:text-slate-300 bg-blue-50/60 dark:bg-blue-950/30 border border-blue-100 dark:border-blue-900/50 px-3 py-1.5 rounded-xl">
+                        <CalendarClock className="w-3.5 h-3.5 text-[#1657b8] shrink-0" />
+                        {q.startDate && <span>መክፈቻ፦ {formatEthiopianDate(q.startDate)}</span>}
+                        {q.startDate && q.endDate && <span>•</span>}
+                        {q.endDate && <span>መዝጊያ፦ {formatEthiopianDate(q.endDate)}</span>}
+                      </div>
+                    )}
+
                     {/* Completed Score Visual Bar */}
                     {hasTaken && best && (
                       <div className="p-3 rounded-2xl bg-slate-50/90 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70 space-y-2">

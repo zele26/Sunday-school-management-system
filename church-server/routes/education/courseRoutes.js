@@ -4,6 +4,9 @@ const router = express.Router();
 const mongoose = require('mongoose');
 const EducationCourse = require('../../models/education/Course');
 const Teacher = require('../../models/Teacher');
+const Resource = require('../../models/education/Resource');
+const Quiz = require('../../models/education/Quiz');
+const GradeRecord = require('../../models/education/GradeRecord');
 const { checkTeacherScheduleConflict } = require('../../utils/scheduleConflictHelper');
 const { protect, authorize } = require('../../middleware/auth');
 
@@ -70,9 +73,43 @@ router.get('/', async (req, res) => {
       .populate('teacherProfileId', 'teacherNumber subject')
       .populate('prerequisiteCourse', 'name code')
       .populate('programId', 'name code')
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .lean();
 
-    // Return both direct array and wrapped format depending on caller
+    const courseIds = courses.map((c) => c._id);
+    if (courseIds.length > 0) {
+      const [resStats, quizStats, gradeStats] = await Promise.all([
+        Resource.aggregate([
+          { $match: { course: { $in: courseIds } } },
+          { $group: { _id: '$course', count: { $sum: 1 } } },
+        ]).catch(() => []),
+        Quiz.aggregate([
+          { $match: { course: { $in: courseIds } } },
+          { $group: { _id: '$course', count: { $sum: 1 } } },
+        ]).catch(() => []),
+        GradeRecord.aggregate([
+          { $match: { course: { $in: courseIds } } },
+          { $group: { _id: '$course', count: { $sum: 1 }, avgScore: { $avg: '$totalScore' } } },
+        ]).catch(() => []),
+      ]);
+
+      const resMap = new Map(resStats.map((s) => [String(s._id), s.count]));
+      const quizMap = new Map(quizStats.map((s) => [String(s._id), s.count]));
+      const gradeMap = new Map(gradeStats.map((s) => [String(s._id), s]));
+
+      const enriched = courses.map((c) => {
+        const gs = gradeMap.get(String(c._id));
+        return {
+          ...c,
+          resourceCount: resMap.get(String(c._id)) || 0,
+          examCount: quizMap.get(String(c._id)) || 0,
+          gradedCount: gs?.count || 0,
+          avgCourseScore: gs?.count ? Math.round(gs.avgScore || 0) : null,
+        };
+      });
+      return res.json(enriched);
+    }
+
     res.json(courses);
   } catch (err) {
     console.error('List education courses error:', err);

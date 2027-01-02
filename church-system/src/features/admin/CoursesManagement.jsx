@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import {
   BookOpen,
   Plus,
@@ -12,6 +13,10 @@ import {
   X,
   CheckCircle2,
   Loader2,
+  Award,
+  FileText,
+  ClipboardCheck,
+  Users,
 } from 'lucide-react';
 import {
   PageHeader,
@@ -333,12 +338,43 @@ const CoursesManagement = () => {
         },
       },
       {
+        id: 'activity',
+        header: 'እንቅስቃሴ (ይዘት / ፈተና / ውጤት)',
+        cell: ({ row }) => {
+          const c = row.original;
+          return (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+              <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                📄 {c.resourceCount || 0}
+              </span>
+              <span className="px-2 py-0.5 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-[#1657b8] dark:text-blue-300">
+                📝 {c.examCount || 0}
+              </span>
+              <span className="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300">
+                🏆 {c.gradedCount || 0}
+                {c.avgCourseScore !== null && c.avgCourseScore !== undefined ? ` (${c.avgCourseScore}%)` : ''}
+              </span>
+            </div>
+          );
+        },
+      },
+      {
         id: 'actions',
         header: () => <div className="text-right">ተግባራት</div>,
         cell: ({ row }) => {
           const c = row.original;
+          const cGrades = getCourseGrades(c);
+          const firstGrade = cGrades[0] || 'Grade 1';
           return (
             <div className="flex items-center justify-end gap-1">
+              <Link
+                to={`/admin/grades?grade=${encodeURIComponent(firstGrade)}&courseId=${encodeURIComponent(c._id)}`}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 text-[11px] font-bold transition-colors"
+                title="የዚህን ኮርስ ውጤት መዝግብ"
+              >
+                <Award className="w-3.5 h-3.5" />
+                <span>ውጤት</span>
+              </Link>
               <button
                 type="button"
                 onClick={() => openEditModal(c)}
@@ -373,6 +409,13 @@ const CoursesManagement = () => {
         badge={<Badge variant="gold" size="sm">{courses.length} ኮርሶች</Badge>}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/admin/grades"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors"
+            >
+              <Award className="w-4 h-4" />
+              <span>ውጤት እና ደረጃ</span>
+            </Link>
             <Button
               variant="outline"
               size="sm"
@@ -389,6 +432,53 @@ const CoursesManagement = () => {
           </div>
         }
       />
+
+      {/* Quick KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <Card variant="default" padding="md" className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-[#1657b8] dark:text-blue-400 flex items-center justify-center shrink-0">
+            <BookOpen className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-[11px] font-bold text-slate-500">ጠቅላላ ኮርሶች</p>
+            <p className="text-xl font-black text-slate-900 dark:text-white">{courses.length}</p>
+          </div>
+        </Card>
+        <Card variant="default" padding="md" className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+            <Users className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-[11px] font-bold text-slate-500">መምህር የተመደበላቸው</p>
+            <p className="text-xl font-black text-slate-900 dark:text-white">
+              {courses.filter((c) => Boolean(c.teacher)).length}
+            </p>
+          </div>
+        </Card>
+        <Card variant="default" padding="md" className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+            <FileText className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-[11px] font-bold text-slate-500">ማቴሪያሎች / ፈተናዎች</p>
+            <p className="text-xl font-black text-slate-900 dark:text-white">
+              {courses.reduce((s, c) => s + (c.resourceCount || 0), 0)} /{' '}
+              {courses.reduce((s, c) => s + (c.examCount || 0), 0)}
+            </p>
+          </div>
+        </Card>
+        <Card variant="default" padding="md" className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+            <ClipboardCheck className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-[11px] font-bold text-slate-500">የተመዘገቡ ውጤቶች</p>
+            <p className="text-xl font-black text-slate-900 dark:text-white">
+              {courses.reduce((s, c) => s + (c.gradedCount || 0), 0)}
+            </p>
+          </div>
+        </Card>
+      </div>
 
       {/* Grade Filter Pills + Search */}
       <Card variant="default" padding="md" className="space-y-3">

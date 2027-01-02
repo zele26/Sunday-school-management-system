@@ -489,6 +489,56 @@ router.patch('/:quizId/toggle-publish', authorize(...ADMIN_TEACHER_ROLES), async
   }
 });
 
+// ---------- Admin/Teacher: duplicate quiz + all its questions as Draft ----------
+router.post('/:quizId/duplicate', authorize(...ADMIN_TEACHER_ROLES), async (req, res) => {
+  try {
+    const sourceQuiz = await Quiz.findById(req.params.quizId).lean();
+    if (!sourceQuiz) return res.status(404).json({ message: 'ፈተናው አልተገኘም (Exam not found)' });
+
+    const {
+      _id,
+      createdAt,
+      updatedAt,
+      __v,
+      notifiedTelegram,
+      published,
+      ...restQuiz
+    } = sourceQuiz;
+
+    const clonedQuiz = await Quiz.create({
+      ...restQuiz,
+      title: `${sourceQuiz.title} (ቅጂ)`,
+      published: false,
+      notifiedTelegram: false,
+      createdBy: req.user._id,
+    });
+
+    const sourceQuestions = await Question.find({ quiz: sourceQuiz._id })
+      .sort({ order: 1, createdAt: 1 })
+      .lean();
+
+    let createdQuestions = [];
+    if (sourceQuestions.length > 0) {
+      const docs = sourceQuestions.map(({ _id: qId, createdAt: cAt, updatedAt: uAt, __v: v, ...qRest }, idx) => ({
+        ...qRest,
+        quiz: clonedQuiz._id,
+        order: typeof qRest.order === 'number' ? qRest.order : idx,
+      }));
+      createdQuestions = await Question.insertMany(docs);
+    }
+
+    res.status(201).json({
+      success: true,
+      quiz: clonedQuiz,
+      questionCount: createdQuestions.length,
+      message: 'ፈተናው እንደ ረቂቅ (Draft) ተባዝቷል!',
+    });
+  } catch (err) {
+    console.error('Duplicate quiz error:', err);
+    res.status(500).json({ message: err.message });
+  }
+});
+
 // ---------- Admin/Teacher: delete quiz + its questions & results ----------
 router.delete('/:quizId', authorize(...ADMIN_TEACHER_ROLES), async (req, res) => {
   try {
@@ -497,6 +547,7 @@ router.delete('/:quizId', authorize(...ADMIN_TEACHER_ROLES), async (req, res) =>
     await Promise.all([
       Question.deleteMany({ quiz: quiz._id }),
       ExamResult.deleteMany({ quiz: quiz._id }),
+      ExamSession.deleteMany({ quiz: quiz._id }),
       Quiz.findByIdAndDelete(quiz._id),
     ]);
     res.json({ success: true, message: 'ፈተናው ተሰርዟል' });
@@ -790,6 +841,7 @@ router.get('/', async (req, res) => {
       };
       return {
         ...q.toObject(),
+        scheduleStatus: getQuizScheduleStatus(q),
         questionCount: qs.questionCount,
         totalPoints: qs.totalPoints,
         submissionCount: rs.submissionCount,
@@ -1254,23 +1306,90 @@ router.get('/:quizId/results', authorize(...ADMIN_TEACHER_ROLES), async (req, re
     const avgPercentage = totalSubmissions > 0
       ? Math.round(populatedResults.reduce((s, r) => s + r.percentage, 0) / totalSubmissions)
       : 0;
+    const highestPercentage = totalSubmissions > 0
+      ? Math.max(...populatedResults.map((r) => r.percentage))
+      : 0;
+    const lowestPercentage = totalSubmissions > 0
+      ? Math.min(...populatedResults.map((r) => r.percentage))
+      : 0;
+    const timedResults = populatedResults.filter((r) => Number(r.timeSpentSeconds) > 0);
+    const avgTimeSeconds = timedResults.length > 0
+      ? Math.round(timedResults.reduce((s, r) => s + Number(r.timeSpentSeconds || 0), 0) / timedResults.length)
+      : 0;
     const passedCount = populatedResults.filter((r) => r.passed).length;
     const passRate = totalSubmissions > 0 ? Math.round((passedCount / totalSubmissions) * 100) : 0;
+
+    // Question-by-question item analysis so teachers see which concepts students missed most
+    const questionStats = questions.map((q, idx) => {
+      const qId = String(q._id);
+      let answeredCount = 0;
+      let correctCount = 0;
+      for (const r of populatedResults) {
+        const ans = (r.answers || []).find((a) => String(a.question) === qId);
+        if (ans && String(ans.selectedAnswer || '').trim().length > 0) {
+          answeredCount += 1;
+        }
+        if (ans?.isCorrect) {
+          correctCount += 1;
+        }
+      }
+      const accuracyRate = totalSubmissions > 0 ? Math.round((correctCount / totalSubmissions) * 100) : 0;
+      return {
+        questionId: q._id,
+        index: idx + 1,
+        text: q.text,
+        type: q.type,
+        points: Number(q.points) || 1,
+        answeredCount,
+        correctCount,
+        totalSubmissions,
+        accuracyRate,
+      };
+    });
 
     res.json({
       quiz,
       summary: {
         totalSubmissions,
         avgPercentage,
+        highestPercentage,
+        lowestPercentage,
+        avgTimeSeconds,
         passedCount,
         passRate,
         pendingGrading: populatedResults.filter((r) => r.needsManualGrading).length,
       },
       results: populatedResults,
       questions,
+      questionStats,
     });
   } catch (err) {
     console.error('Get quiz results error:', err);
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// ---------- Teacher/Admin: delete/reset a single student attempt (allows retake) ----------
+router.delete('/:quizId/results/:resultId', authorize(...ADMIN_TEACHER_ROLES), async (req, res) => {
+  try {
+    const result = await ExamResult.findOne({
+      _id: req.params.resultId,
+      quiz: req.params.quizId,
+    });
+    if (!result) return res.status(404).json({ message: 'Result not found' });
+
+    await Promise.all([
+      ExamResult.findByIdAndDelete(result._id),
+      ExamSession.deleteMany({
+        quiz: req.params.quizId,
+        student: result.student,
+        attemptNumber: result.attemptNumber || 1,
+      }),
+    ]);
+
+    res.json({ success: true, message: 'የተማሪው ሙከራ ተሰርዟል — እንደገና መውሰድ ይችላል።' });
+  } catch (err) {
+    console.error('Delete exam result error:', err);
     res.status(500).json({ message: err.message });
   }
 });

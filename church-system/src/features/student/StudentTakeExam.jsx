@@ -27,6 +27,8 @@ import {
   Eraser,
   Grid,
   Timer,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { apiFetch } from '../../api/apiClient';
@@ -41,6 +43,14 @@ import {
   ScoreRing,
   AnswerReviewList,
 } from './examUiHelpers';
+
+const QUESTION_TYPE_LABELS = {
+  'Multiple Choice': 'ምርጫ',
+  'True/False': 'እውነት / ሐሰት',
+  'Short Answer': 'አጭር መልስ',
+  'Fill in the Blank': 'ባዶ ቦታ',
+  Essay: 'ድርሰት',
+};
 
 const formatCountdown = (seconds) => {
   const s = Math.max(0, Math.floor(seconds));
@@ -72,6 +82,8 @@ const StudentTakeExam = () => {
   const [flagged, setFlagged] = useState({}); // { [questionId]: true }
   const [currentIndex, setCurrentIndex] = useState(0);
   const [viewMode, setViewMode] = useState('single'); // 'single' | 'all'
+  const [navFilter, setNavFilter] = useState('all'); // 'all' | 'unanswered' | 'flagged'
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [showNavGrid, setShowNavGrid] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [lastSavedText, setLastSavedText] = useState('');
@@ -389,6 +401,25 @@ const StudentTakeExam = () => {
 
   const toggleFlag = useCallback((questionId) => {
     setFlagged((prev) => ({ ...prev, [questionId]: !prev[questionId] }));
+  }, []);
+
+  // Fullscreen Focus Mode toggle
+  const toggleFullscreen = useCallback(async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen?.();
+      } else {
+        await document.exitFullscreen?.();
+      }
+    } catch {
+      // Ignore browser restrictions
+    }
+  }, []);
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
   // Desktop keyboard shortcuts (ArrowLeft / ArrowRight, 1-4 / A-D, F to flag)
@@ -770,6 +801,9 @@ const StudentTakeExam = () => {
               <span className="px-2.5 py-0.5 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-[#1657b8] dark:text-blue-300 text-[11px] font-black">
                 ጥያቄ {idx + 1} / {questions.length}
               </span>
+              <Badge variant="info" size="xs">
+                {QUESTION_TYPE_LABELS[q.type] || q.type}
+              </Badge>
               <Badge variant="neutral" size="xs">
                 {q.points || 1} ነጥብ
               </Badge>
@@ -998,6 +1032,16 @@ const StudentTakeExam = () => {
               )}
             </button>
 
+            {/* Fullscreen Focus Mode Toggle */}
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              className="hidden sm:inline-flex items-center justify-center p-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              title={isFullscreen ? 'ከሙሉ ስክሪን ውጣ' : 'ሙሉ ስክሪን (Focus Mode)'}
+            >
+              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            </button>
+
             {/* Quick Submit Button (Always reachable once student starts answering) */}
             <button
               type="button"
@@ -1037,31 +1081,57 @@ const StudentTakeExam = () => {
             )}
 
             {(!compactNavDefault || showNavGrid) && (
-              <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                {questions.map((q, idx) => {
-                  const isCurrent = idx === currentIndex;
-                  const isAnswered = String(answers[q._id] || '').trim().length > 0;
-                  const isFlagged = Boolean(flagged[q._id]);
-                  return (
-                    <button
-                      key={q._id}
-                      type="button"
-                      onClick={() => jumpToQuestion(idx)}
-                      className={`relative w-8 h-8 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
-                        isCurrent
-                          ? 'bg-[#1657b8] text-white shadow-sm scale-105 ring-2 ring-[#1657b8]/30'
-                          : isAnswered
-                          ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      {idx + 1}
-                      {isFlagged && (
-                        <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-500 ring-2 ring-white dark:ring-slate-900" />
-                      )}
-                    </button>
-                  );
-                })}
+              <div className="space-y-2 pt-1">
+                {(summaryStats.unansweredCount > 0 || summaryStats.flaggedCount > 0) && questions.length > 5 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[
+                      { id: 'all', label: `ሁሉም (${questions.length})` },
+                      { id: 'unanswered', label: `ያልተመለሱ (${summaryStats.unansweredCount})` },
+                      { id: 'flagged', label: `🚩 ምልክት (${summaryStats.flaggedCount})` },
+                    ].map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setNavFilter(f.id)}
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer ${
+                          navFilter === f.id
+                            ? 'bg-[#1657b8] text-white border-[#1657b8]'
+                            : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {questions.map((q, idx) => {
+                    const isCurrent = idx === currentIndex;
+                    const isAnswered = String(answers[q._id] || '').trim().length > 0;
+                    const isFlagged = Boolean(flagged[q._id]);
+                    if (navFilter === 'unanswered' && isAnswered) return null;
+                    if (navFilter === 'flagged' && !isFlagged) return null;
+                    return (
+                      <button
+                        key={q._id}
+                        type="button"
+                        onClick={() => jumpToQuestion(idx)}
+                        className={`relative w-8 h-8 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
+                          isCurrent
+                            ? 'bg-[#1657b8] text-white shadow-sm scale-105 ring-2 ring-[#1657b8]/30'
+                            : isAnswered
+                            ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        {idx + 1}
+                        {isFlagged && (
+                          <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-500 ring-2 ring-white dark:ring-slate-900" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>

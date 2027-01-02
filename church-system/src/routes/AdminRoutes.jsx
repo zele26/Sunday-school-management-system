@@ -15,6 +15,7 @@ import CoursesManagement from '../features/admin/CoursesManagement';
 import AnnouncementsManagement from '../features/admin/AnnouncementsManagement';
 import ResourcesManagement from '../features/admin/ResourcesManagement';
 import ExamsManagement from '../features/admin/ExamsManagement';
+import GradebookManagement from '../features/admin/GradebookManagement';
 import AttendanceManagement from '../features/admin/AttendanceManagement';
 import ReportsManagement from '../features/admin/ReportsManagement';
 import ComplaintsManagement from '../features/admin/ComplaintsManagement';
@@ -80,6 +81,7 @@ export default function AdminRoutes() {
       <Route path="announcements" element={<AdminPermissionGuard permission={PERMISSIONS.ANNOUNCEMENTS_MANAGE}><AnnouncementsManagement /></AdminPermissionGuard>} />
       <Route path="resources" element={<AdminPermissionGuard permission={PERMISSIONS.RESOURCES_MANAGE}><ResourcesManagement /></AdminPermissionGuard>} />
       <Route path="exams" element={<AdminPermissionGuard permission={[PERMISSIONS.ACADEMIC_COURSES, PERMISSIONS.RESOURCES_MANAGE]}><ExamsManagement /></AdminPermissionGuard>} />
+      <Route path="grades" element={<AdminPermissionGuard permission={[PERMISSIONS.ACADEMIC_COURSES, PERMISSIONS.REPORTS_VIEW]}><GradebookManagement portalRole="admin" /></AdminPermissionGuard>} />
       <Route path="attendance" element={<AdminPermissionGuard permission={[PERMISSIONS.ATTENDANCE_VIEW, PERMISSIONS.ATTENDANCE_MANAGE]}><AttendanceManagement /></AdminPermissionGuard>} />
       <Route path="reports" element={<AdminPermissionGuard permission={PERMISSIONS.REPORTS_VIEW}><ReportsManagement /></AdminPermissionGuard>} />
       <Route path="complaints" element={<AdminPermissionGuard permission={PERMISSIONS.USERS_MANAGE}><ComplaintsManagement /></AdminPermissionGuard>} />

@@ -303,8 +303,13 @@ router.get('/lessons', async (req, res) => {
 const getStudentExamResults = async (req, res) => {
   try {
     const results = await ExamResult.find({ student: req.student._id })
-      .populate('quiz', 'title')
-      .sort({ submittedAt: -1 });
+      .populate({
+        path: 'quiz',
+        select: 'title quizType passingMark maxAttempts showAnswersAfterSubmit course',
+        populate: { path: 'course', select: 'name' },
+      })
+      .sort({ submittedAt: -1 })
+      .lean();
     res.json(results);
   } catch (err) {
     res.status(500).json({ message: err.message });
@@ -320,15 +325,31 @@ router.get('/my-results', getStudentExamResults);
 router.get('/exam-results/:resultId', async (req, res) => {
   try {
     const result = await ExamResult.findById(req.params.resultId)
-      .populate('quiz', 'title')
-      .populate('answers.question', 'text type options correctAnswer points');
+      .populate({
+        path: 'quiz',
+        select: 'title description quizType passingMark maxAttempts showAnswersAfterSubmit course',
+        populate: { path: 'course', select: 'name' },
+      })
+      .populate('answers.question', 'text type options correctAnswer explanation points')
+      .lean();
     if (!result) return res.status(404).json({ message: 'Result not found' });
 
     if (result.student.toString() !== req.student._id.toString()) {
       return res.status(403).json({ message: 'Access denied' });
     }
 
-    res.json(result);
+    const showAnswers = result.quiz?.showAnswersAfterSubmit !== false;
+    const sanitizedAnswers = (result.answers || []).map((a) => {
+      if (!a.question || showAnswers) return a;
+      const { correctAnswer, explanation, ...safeQ } = a.question;
+      return { ...a, question: safeQ };
+    });
+
+    res.json({
+      ...result,
+      showAnswersAfterSubmit: showAnswers,
+      answers: sanitizedAnswers,
+    });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

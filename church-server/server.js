@@ -41,6 +41,7 @@ let eduCourseEnrollmentRoutes = null;
 let eduCertificateRoutes = null;
 let eduProgressionRoutes = null;
 let eduCourseRoutes = null;
+let eduGradebookRoutes = null;
 let eduTeacherProfileRoutes = null;
 let tempMigrationRoutes = null;
 
@@ -62,6 +63,7 @@ try { eduCertificateRoutes = require('./routes/education/certificateRoutes'); } 
 try { eduProgressionRoutes = require('./routes/education/progressionRoutes'); } catch (e) { console.warn('⚠️ progressionRoutes not loaded:', e.message); }
 try { eduTeacherProfileRoutes = require('./routes/education/teacherProfileRoutes'); } catch (e) { console.warn('⚠️ teacherProfileRoutes not loaded:', e.message); }
 try { eduCourseRoutes = require('./routes/education/courseRoutes'); } catch (e) { console.warn('⚠️ courseRoutes not loaded:', e.message); }
+try { eduGradebookRoutes = require('./routes/education/gradebookRoutes'); } catch (e) { console.warn('⚠️ gradebookRoutes not loaded:', e.message); }
 let distanceLmsRoutes = null;
 try { distanceLmsRoutes = require('./routes/education/distanceLmsRoutes'); } catch (e) { console.warn('⚠️ distanceLmsRoutes not loaded:', e.message); }
 try { tempMigrationRoutes = require('./routes/admin/tempMigrationRoutes'); } catch (e) { console.warn('⚠️ tempMigrationRoutes not loaded:', e.message); }
@@ -211,6 +213,10 @@ if (eduProgressionRoutes) app.use('/api/education', eduProgressionRoutes);
 if (eduCourseRoutes) {
   app.use('/api/education/courses', eduCourseRoutes);
   app.use('/api/courses', eduCourseRoutes);
+}
+if (eduGradebookRoutes) {
+  app.use('/api/education/gradebook', eduGradebookRoutes);
+  app.use('/api/gradebook', eduGradebookRoutes);
 }
 if (distanceLmsRoutes) {
   app.use('/api/education/distance', distanceLmsRoutes);

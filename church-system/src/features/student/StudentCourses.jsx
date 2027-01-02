@@ -2,23 +2,26 @@
 
 import React, { useEffect, useState, useMemo } from 'react';
 import { Link } from 'react-router-dom';
-import { BookOpen, FileText, ClipboardCheck, ArrowRight, Calendar } from 'lucide-react';
+import { BookOpen, FileText, ClipboardCheck, ArrowRight, Calendar, Trophy } from 'lucide-react';
 import { Badge, Card } from '../../components/ui';
 import { apiFetch } from '../../api/apiClient';
 import { useMyEnrolledCourses } from '../../hooks/queries/useStudentPortal';
 import { formatGradeAmharic } from '../../constants/registrationOptions';
+import { formatRankBadge, getLetterGradeStyle } from '../admin/gradebookHelpers';
 
 const StudentCourses = () => {
   const { data: courses = [], isLoading } = useMyEnrolledCourses();
   const [resources, setResources] = useState([]);
   const [exams, setExams] = useState([]);
+  const [reportCard, setReportCard] = useState(null);
 
   useEffect(() => {
     let mounted = true;
     Promise.allSettled([
       apiFetch('/api/resources/student/my'),
       apiFetch('/api/quizzes'),
-    ]).then(async ([resResult, examResult]) => {
+      apiFetch('/api/gradebook/my-report-card'),
+    ]).then(async ([resResult, examResult, gradeResult]) => {
       if (!mounted) return;
       if (resResult.status === 'fulfilled' && resResult.value.ok) {
         const data = await resResult.value.json().catch(() => []);
@@ -28,11 +31,24 @@ const StudentCourses = () => {
         const data = await examResult.value.json().catch(() => []);
         if (mounted && Array.isArray(data)) setExams(data);
       }
+      if (gradeResult.status === 'fulfilled' && gradeResult.value.ok) {
+        const data = await gradeResult.value.json().catch(() => null);
+        if (mounted && data) setReportCard(data);
+      }
     });
     return () => {
       mounted = false;
     };
   }, []);
+
+  const gradeByCourse = useMemo(() => {
+    const map = {};
+    for (const c of reportCard?.courses || []) {
+      const cId = String(c.course?._id || c.course || '');
+      if (cId) map[cId] = c;
+    }
+    return map;
+  }, [reportCard]);
 
   // Count resources strictly linked to each specific course (never bleed general grade resources into every course!)
   const resourceCountByCourse = useMemo(() => {
@@ -73,8 +89,8 @@ const StudentCourses = () => {
         </Badge>
       </div>
 
-      {/* Clear Top Quick-Access Hub: General Grade Resources & Exams */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      {/* Clear Top Quick-Access Hub: General Grade Resources, Exams & Grades/Rank */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <Link
           to="/dashboard/resources"
           className="flex items-center justify-between gap-3 p-4 rounded-2xl bg-gradient-to-r from-[#0f3470] to-[#1657b8] text-white shadow-sm hover:shadow-md transition-all group"
@@ -85,10 +101,10 @@ const StudentCourses = () => {
             </div>
             <div className="min-w-0">
               <p className="font-extrabold text-sm leading-tight">
-                ሁሉም የመማሪያ ማቴሪያሎች
+                የመማሪያ ማቴሪያሎች
               </p>
               <p className="text-[11px] text-blue-100 mt-0.5">
-                {resources.length} ጠቅላላ ማቴሪያል ({generalResourcesCount} የክፍል አጠቃላይ)
+                {resources.length} ጠቅላላ ({generalResourcesCount} የክፍል)
               </p>
             </div>
           </div>
@@ -109,8 +125,30 @@ const StudentCourses = () => {
               </p>
               <p className="text-[11px] text-slate-900/80 font-semibold mt-0.5">
                 {pendingExamsCount > 0
-                  ? `${pendingExamsCount} አዲስ የሚወሰድ ፈተና አለ`
+                  ? `${pendingExamsCount} አዲስ የሚወሰድ ፈተና`
                   : `${exams.length} የተመደቡ ፈተናዎች`}
+              </p>
+            </div>
+          </div>
+          <ArrowRight className="w-4 h-4 shrink-0 group-hover:translate-x-0.5 transition-transform" />
+        </Link>
+
+        <Link
+          to="/dashboard/results"
+          className="flex items-center justify-between gap-3 p-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-sm hover:shadow-md transition-all group"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+              <Trophy className="w-5 h-5 text-amber-300" />
+            </div>
+            <div className="min-w-0">
+              <p className="font-extrabold text-sm leading-tight">
+                የኮርስ ውጤቶችና ደረጃ
+              </p>
+              <p className="text-[11px] text-emerald-100 mt-0.5">
+                {reportCard?.summary?.courseCount > 0
+                  ? `${reportCard.summary.classRank ? `${formatRankBadge(reportCard.summary.classRank)} ከ ${reportCard.summary.classOutOf} · ` : ''}አማካይ ${reportCard.summary.average}%`
+                  : 'የሪፖርት ካርድ እና ደረጃ ይመልከቱ'}
               </p>
             </div>
           </div>
@@ -178,9 +216,29 @@ const StudentCourses = () => {
                       </div>
                     </div>
 
-                    <Badge variant="approved" size="xs">
-                      ንቁ
-                    </Badge>
+                    {(() => {
+                      const cg = gradeByCourse[cId];
+                      if (!cg) {
+                        return (
+                          <Badge variant="approved" size="xs">
+                            ንቁ
+                          </Badge>
+                        );
+                      }
+                      return (
+                        <Link
+                          to="/dashboard/results"
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-extrabold border ${getLetterGradeStyle(cg.letterGrade)}`}
+                          title="የኮርሱ ውጤት እና ደረጃ"
+                        >
+                          <span>{cg.totalScore}%</span>
+                          <span>({cg.letterGrade})</span>
+                          {cg.courseRank && (
+                            <span className="opacity-85">· {formatRankBadge(cg.courseRank)}</span>
+                          )}
+                        </Link>
+                      );
+                    })()}
                   </div>
 
                   {c.bibleTheme && (
