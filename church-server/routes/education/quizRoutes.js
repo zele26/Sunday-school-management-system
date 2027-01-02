@@ -1401,7 +1401,10 @@ router.get('/:quizId/results', authorize(...ADMIN_TEACHER_ROLES), async (req, re
     if (!quiz) return res.status(404).json({ message: 'Quiz not found' });
 
     const results = await ExamResult.find({ quiz: req.params.quizId })
-      .populate('student', 'firstName lastName studentId grade shift phone')
+      .populate(
+        'student',
+        'firstName middleName lastName studentId registrationNumber grade shift studentPhone contactPhone email christianName gender'
+      )
       .populate('quiz', 'title course passingMark')
       .sort({ submittedAt: -1 });
 
@@ -1430,6 +1433,10 @@ router.get('/:quizId/results', authorize(...ADMIN_TEACHER_ROLES), async (req, re
     });
 
     const totalSubmissions = populatedResults.length;
+    const uniqueStudentIds = new Set(
+      populatedResults.map((r) => String(r.student?._id || r.student || r._id))
+    );
+    const uniqueStudents = uniqueStudentIds.size;
     const avgPercentage = totalSubmissions > 0
       ? Math.round(populatedResults.reduce((s, r) => s + r.percentage, 0) / totalSubmissions)
       : 0;
@@ -1478,6 +1485,7 @@ router.get('/:quizId/results', authorize(...ADMIN_TEACHER_ROLES), async (req, re
       quiz,
       summary: {
         totalSubmissions,
+        uniqueStudents,
         avgPercentage,
         highestPercentage,
         lowestPercentage,

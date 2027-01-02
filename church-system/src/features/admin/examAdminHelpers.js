@@ -35,9 +35,11 @@ export const exportExamResultsCsv = ({ quiz, results = [] }) => {
 
   const headers = [
     'ተ.ቁ',
-    'የተማሪ ስም (Student Name)',
+    'የተማሪ ሙሉ ስም (Full Name)',
     'መለያ ቁጥር (Student ID)',
     'ክፍል (Grade)',
+    'ፈረቃ (Shift)',
+    'ስልክ (Phone)',
     'ሙከራ (Attempt)',
     'ነጥብ (Score)',
     'ጠቅላላ (Max)',
@@ -63,6 +65,8 @@ export const exportExamResultsCsv = ({ quiz, results = [] }) => {
       name,
       r.student?.studentId || '',
       r.student?.grade || '',
+      r.student?.shift || '',
+      r.student?.studentPhone || r.student?.contactPhone || r.student?.phone || '',
       r.attemptNumber || 1,
       r.totalScore ?? 0,
       r.maxPossibleScore ?? 0,

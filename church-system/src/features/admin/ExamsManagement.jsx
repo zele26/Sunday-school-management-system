@@ -127,6 +127,7 @@ const ExamsManagement = ({ portalRole = 'admin' }) => {
   const [resultsStatusFilter, setResultsStatusFilter] = useState('all'); // 'all' | 'passed' | 'failed' | 'pending'
   const [loadingResults, setLoadingResults] = useState(false);
   const [expandedResultId, setExpandedResultId] = useState(null);
+  const [selectedAttemptByStudent, setSelectedAttemptByStudent] = useState({});
   const [manualScores, setManualScores] = useState({});
   const [savingGrade, setSavingGrade] = useState(false);
   const [resettingResultId, setResettingResultId] = useState(null);
@@ -841,15 +842,61 @@ const ExamsManagement = ({ portalRole = 'admin' }) => {
     });
   }, [quizzes, selectedGrade, statusFilter, searchTerm]);
 
-  const filteredModalResults = useMemo(() => {
+  // Group exam results by unique student so a student who took the exam multiple times is never repeated
+  const groupedModalStudents = useMemo(() => {
     const list = resultsModal?.results || [];
+    const map = new Map();
+    for (const r of list) {
+      const stuKey = String(r.student?._id || r.student?.studentId || r._id);
+      if (!map.has(stuKey)) {
+        map.set(stuKey, {
+          studentKey: stuKey,
+          student: r.student || null,
+          attempts: [],
+        });
+      }
+      map.get(stuKey).attempts.push(r);
+    }
+
+    const groups = Array.from(map.values()).map((g) => {
+      // Sort attempts newest first
+      const sorted = [...g.attempts].sort(
+        (a, b) => new Date(b.submittedAt || 0).getTime() - new Date(a.submittedAt || 0).getTime()
+      );
+      const bestAttempt = sorted.reduce(
+        (best, cur) =>
+          (Number(cur.percentage) || 0) > (Number(best.percentage) || 0) ? cur : best,
+        sorted[0]
+      );
+      const latestAttempt = sorted[0];
+      const fullName = g.student
+        ? [g.student.firstName, g.student.middleName, g.student.lastName]
+            .filter(Boolean)
+            .join(' ')
+            .trim() ||
+          g.student.fullName ||
+          'ተማሪ'
+        : 'ተማሪ';
+
+      return {
+        ...g,
+        fullName,
+        attempts: sorted,
+        attemptCount: sorted.length,
+        bestAttempt,
+        latestAttempt,
+        hasPendingGrading: sorted.some((a) => a.needsManualGrading),
+        anyPassed: sorted.some((a) => a.passed),
+      };
+    });
+
     const q = resultsSearch.trim().toLowerCase();
-    return list.filter((r) => {
-      if (resultsStatusFilter === 'passed' && !r.passed) return false;
-      if (resultsStatusFilter === 'failed' && r.passed) return false;
-      if (resultsStatusFilter === 'pending' && !r.needsManualGrading) return false;
+    return groups.filter((g) => {
+      if (resultsStatusFilter === 'passed' && !g.bestAttempt?.passed) return false;
+      if (resultsStatusFilter === 'failed' && g.bestAttempt?.passed) return false;
+      if (resultsStatusFilter === 'pending' && !g.hasPendingGrading) return false;
       if (q) {
-        const hay = `${r.student?.firstName || ''} ${r.student?.lastName || ''} ${r.student?.studentId || ''} ${r.student?.grade || ''}`.toLowerCase();
+        const hay = `${g.fullName} ${g.student?.christianName || ''} ${g.student?.studentId || ''} ${g.student?.studentPhone || ''} ${g.student?.contactPhone || ''} ${g.student?.grade || ''} ${g.student?.shift || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -2176,8 +2223,16 @@ const ExamsManagement = ({ portalRole = 'admin' }) => {
                   {resultsModal.summary && (
                     <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                       <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 text-center">
-                        <p className="text-[10px] text-slate-500 font-bold">የተፈተኑ</p>
-                        <p className="text-lg font-black">{resultsModal.summary.totalSubmissions}</p>
+                        <p className="text-[10px] text-slate-500 font-bold">የተፈተኑ ተማሪዎች</p>
+                        <p className="text-lg font-black">
+                          {resultsModal.summary.uniqueStudents ?? groupedModalStudents.length}
+                        </p>
+                        {resultsModal.summary.totalSubmissions >
+                          (resultsModal.summary.uniqueStudents ?? groupedModalStudents.length) && (
+                          <p className="text-[10px] text-slate-400 font-semibold">
+                            ({resultsModal.summary.totalSubmissions} ጠቅላላ ሙከራ)
+                          </p>
+                        )}
                       </div>
                       <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-center">
                         <p className="text-[10px] text-blue-700 dark:text-blue-300 font-bold">አማካይ ውጤት</p>
@@ -2218,7 +2273,7 @@ const ExamsManagement = ({ portalRole = 'admin' }) => {
                             : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                         }`}
                       >
-                        👥 የተማሪዎች ውጤት ({resultsModal.results?.length || 0})
+                        👥 የተማሪዎች ውጤት ({resultsModal.summary?.uniqueStudents ?? groupedModalStudents.length})
                       </button>
                       <button
                         type="button"
@@ -2318,40 +2373,78 @@ const ExamsManagement = ({ portalRole = 'admin' }) => {
                     <div className="py-12 text-center text-slate-400 text-sm">
                       እስካሁን ይህን ፈተና የወሰደ ተማሪ የለም።
                     </div>
-                  ) : filteredModalResults.length === 0 ? (
+                  ) : groupedModalStudents.length === 0 ? (
                     <div className="py-10 text-center text-slate-400 text-xs font-semibold">
                       በመረጡት ማጣሪያ ውስጥ የተገኘ ተማሪ የለም።
                     </div>
                   ) : (
                     <div className="space-y-2.5">
-                      {filteredModalResults.map((r) => {
-                        const isOpen = expandedResultId === r._id;
-                        const stuName = r.student
-                          ? `${r.student.firstName || ''} ${r.student.lastName || ''}`.trim()
-                          : 'ተማሪ';
+                      {groupedModalStudents.map((group) => {
+                        const isOpen = expandedResultId === group.studentKey;
+                        const activeAttemptId = selectedAttemptByStudent[group.studentKey];
+                        const r =
+                          group.attempts.find((a) => a._id === activeAttemptId) ||
+                          group.bestAttempt ||
+                          group.latestAttempt;
+                        const stu = group.student || {};
+                        const phone = stu.studentPhone || stu.contactPhone || stu.phone || '';
+                        const shiftLabel =
+                          stu.shift === 'night'
+                            ? '🌙 የማታ'
+                            : stu.shift === 'weekend' || stu.shift === 'day'
+                            ? '☀️ የቀን'
+                            : stu.shift || '';
+
                         return (
                           <div
-                            key={r._id}
+                            key={group.studentKey}
                             className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden"
                           >
                             <button
                               type="button"
-                              onClick={() => setExpandedResultId(isOpen ? null : r._id)}
+                              onClick={() => setExpandedResultId(isOpen ? null : group.studentKey)}
                               className="w-full px-4 py-3 bg-slate-50/70 dark:bg-slate-800/50 hover:bg-slate-100/70 dark:hover:bg-slate-800 flex flex-wrap items-center justify-between gap-3 text-left cursor-pointer"
                             >
-                              <div>
-                                <p className="font-bold text-sm text-slate-900 dark:text-white">
-                                  {stuName}{' '}
-                                  <span className="text-[11px] font-mono text-slate-400">
-                                    {r.student?.studentId || ''}
-                                  </span>
-                                </p>
-                                <p className="text-[11px] text-slate-500">
-                                  {r.student?.grade ? formatGradeAmharic(r.student.grade) : ''} •{' '}
-                                  {formatEthiopianDate(r.submittedAt)}
-                                </p>
+                              <div className="space-y-0.5 min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <p className="font-extrabold text-sm text-slate-900 dark:text-white">
+                                    {group.fullName}
+                                  </p>
+                                  {stu.christianName && (
+                                    <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                                      ({stu.christianName})
+                                    </span>
+                                  )}
+                                  {stu.studentId && (
+                                    <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                                      {stu.studentId}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                  {stu.grade && (
+                                    <span className="font-semibold text-slate-700 dark:text-slate-300">
+                                      🏫 {formatGradeAmharic(stu.grade)}
+                                    </span>
+                                  )}
+                                  {shiftLabel && <span>• {shiftLabel}</span>}
+                                  {phone && <span>• 📞 {phone}</span>}
+                                  {stu.gender && (
+                                    <span>• {stu.gender === 'Female' ? 'ሴት' : 'ወንድ'}</span>
+                                  )}
+                                  <span>• 📅 {formatEthiopianDate(group.latestAttempt?.submittedAt)}</span>
+                                </div>
                               </div>
                               <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                                {/* Exam Taken Count Badge (Never repeat student rows) */}
+                                <Badge
+                                  variant={group.attemptCount > 1 ? 'primary' : 'neutral'}
+                                  size="xs"
+                                  title={`ይህ ተማሪ ፈተናውን ${group.attemptCount} ጊዜ ወስዷል`}
+                                >
+                                  🔁 {group.attemptCount}× ተፈትኗል
+                                </Badge>
+
                                 {/* Quiet Integrity Indicator for Teachers */}
                                 {(() => {
                                   const switches = Number(r.tabSwitchCount) || 0;
@@ -2380,10 +2473,11 @@ const ExamsManagement = ({ portalRole = 'admin' }) => {
                                     ⏱️ ሰዓት አልፏል
                                   </Badge>
                                 )}
-                                {r.needsManualGrading && (
+                                {group.hasPendingGrading && (
                                   <Badge variant="gold" size="xs">እርማት ይፈልጋል</Badge>
                                 )}
                                 <Badge variant={r.passed ? 'success' : 'danger'} size="sm">
+                                  {group.attemptCount > 1 ? 'ከፍተኛ: ' : ''}
                                   {r.totalScore}/{r.maxPossibleScore} ({r.percentage}%)
                                 </Badge>
                                 {isOpen ? (
@@ -2396,6 +2490,37 @@ const ExamsManagement = ({ portalRole = 'admin' }) => {
 
                             {isOpen && (
                               <div className="p-4 space-y-3 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800">
+                                {/* Attempt Switcher when student took exam more than once */}
+                                {group.attemptCount > 1 && (
+                                  <div className="flex flex-wrap items-center gap-1.5 pb-2 border-b border-slate-100 dark:border-slate-800">
+                                    <span className="text-[11px] font-bold text-slate-500 mr-1">
+                                      ሙከራዎች ({group.attemptCount}):
+                                    </span>
+                                    {group.attempts.map((att, aIdx) => {
+                                      const isSelected = att._id === r._id;
+                                      const attNum = att.attemptNumber || group.attempts.length - aIdx;
+                                      return (
+                                        <button
+                                          key={att._id}
+                                          type="button"
+                                          onClick={() =>
+                                            setSelectedAttemptByStudent((prev) => ({
+                                              ...prev,
+                                              [group.studentKey]: att._id,
+                                            }))
+                                          }
+                                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                                            isSelected
+                                              ? 'bg-[#1657b8] text-white border-[#1657b8]'
+                                              : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-[#1657b8]/50'
+                                          }`}
+                                        >
+                                          ሙከራ #{attNum} — {att.percentage}% ({formatEthiopianDate(att.submittedAt)})
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
                                 {/* Compact Integrity & Timing Summary */}
                                 <div className="flex flex-wrap items-center gap-3 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                                   <span>
