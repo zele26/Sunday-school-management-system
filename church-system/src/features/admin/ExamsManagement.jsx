@@ -1082,166 +1082,192 @@ const ExamsManagement = ({ portalRole = 'admin' }) => {
           </button>
         </Card>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {filteredQuizzes.map((quiz) => (
-            <Card
-              key={quiz._id}
-              variant="default"
-              padding="lg"
-              className="flex flex-col justify-between gap-4 hover:shadow-md transition-all"
-            >
-              <div className="space-y-3">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
-                      <Badge variant={quiz.published ? 'success' : 'neutral'} size="xs">
-                        {quiz.published ? '● ታትሟል (Live)' : '○ ረቂቅ (Draft)'}
-                      </Badge>
-                      <Badge variant="gold" size="xs">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          {filteredQuizzes.map((quiz) => {
+            const gradesArr = Array.isArray(quiz.targetGrades) ? quiz.targetGrades : [];
+            const audienceLabel =
+              quiz.audience === 'All'
+                ? 'ለሁሉም ክፍሎች'
+                : gradesArr.length > 0
+                ? gradesArr.length <= 2
+                  ? gradesArr.map(formatGradeAmharic).join('፣ ')
+                  : `${formatGradeAmharic(gradesArr[0])} – ${formatGradeAmharic(gradesArr[gradesArr.length - 1])} (${gradesArr.length} ክፍሎች)`
+                : quiz.course?.name || 'አጠቃላይ';
+
+            return (
+              <div
+                key={quiz._id}
+                className="group bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs hover:shadow-lg hover:-translate-y-0.5 transition-all duration-200 overflow-hidden flex flex-col justify-between"
+              >
+                {/* Thin status accent bar */}
+                <div
+                  className={`h-1 w-full ${
+                    quiz.published
+                      ? 'bg-gradient-to-r from-emerald-500 to-teal-500'
+                      : 'bg-gradient-to-r from-amber-400 to-orange-400'
+                  }`}
+                />
+
+                <div className="p-5 space-y-4">
+                  {/* Minimal Header Row */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                          quiz.published
+                            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                            : 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            quiz.published ? 'bg-emerald-500' : 'bg-amber-500'
+                          }`}
+                        />
+                        {quiz.published ? 'Live' : 'Draft'}
+                      </span>
+                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
                         {QUIZ_TYPE_LABELS[quiz.quizType] || quiz.quizType}
-                      </Badge>
-                      {quiz.scheduleStatus === 'upcoming' && (
-                        <Badge variant="info" size="xs">📅 ገና አልተከፈተም</Badge>
-                      )}
-                      {quiz.scheduleStatus === 'closed' && (
-                        <Badge variant="neutral" size="xs">🔒 ተዘግቷል</Badge>
-                      )}
-                      {Number(quiz.pendingGrading) > 0 && (
-                        <Badge variant="warning" size="xs">✍️ {quiz.pendingGrading} እርማት</Badge>
-                      )}
-                      {quiz.notifiedTelegram && (
-                        <Badge variant="info" size="xs">✈️ Telegram ተልኳል</Badge>
-                      )}
+                      </span>
                     </div>
-                    <h3 className="text-base font-extrabold text-slate-900 dark:text-white leading-snug">
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {Number(quiz.pendingGrading) > 0 && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200">
+                          {quiz.pendingGrading} እርማት
+                        </span>
+                      )}
+                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-blue-50 text-[#1657b8] dark:bg-blue-950/50 dark:text-blue-300">
+                        {audienceLabel}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Title & Description */}
+                  <div className="space-y-1">
+                    <h3 className="text-base font-extrabold text-slate-900 dark:text-white leading-snug group-hover:text-[#1657b8] dark:group-hover:text-blue-400 transition-colors">
                       {quiz.title}
                     </h3>
+                    {quiz.description && (
+                      <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed">
+                        {quiz.description}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Sleek Hairline 3-Metric Strip */}
+                  <div className="grid grid-cols-3 divide-x divide-slate-100 dark:divide-slate-800 py-2.5 rounded-xl bg-slate-50/80 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800/80">
+                    <div className="px-3 text-center">
+                      <p className="text-[10px] font-semibold text-slate-400 uppercase">ጥያቄዎች</p>
+                      <p className="text-sm font-black text-slate-800 dark:text-white mt-0.5">
+                        {quiz.questionCount || 0}
+                        <span className="text-[11px] font-semibold text-slate-400 ml-1">
+                          ({quiz.totalPoints || 0} ነጥብ)
+                        </span>
+                      </p>
+                    </div>
+                    <div className="px-3 text-center">
+                      <p className="text-[10px] font-semibold text-slate-400 uppercase">ሰዓት / ማለፊያ</p>
+                      <p className="text-sm font-black text-slate-800 dark:text-white mt-0.5">
+                        {quiz.duration > 0 ? `${quiz.duration} ደ` : '∞'} · {quiz.passingMark ?? 50}%
+                      </p>
+                    </div>
+                    <div className="px-3 text-center">
+                      <p className="text-[10px] font-semibold text-slate-400 uppercase">ተሳታፊዎች</p>
+                      <p className="text-sm font-black text-[#1657b8] dark:text-blue-400 mt-0.5">
+                        {quiz.submissionCount || 0}
+                        {quiz.submissionCount > 0 && (
+                          <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 ml-1">
+                            ({quiz.avgPercentage}%)
+                          </span>
+                        )}
+                      </p>
+                    </div>
                   </div>
                 </div>
 
-                {quiz.description && (
-                  <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
-                    {quiz.description}
-                  </p>
-                )}
-
-                {/* Grade & Shift Badges */}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {quiz.audience === 'All' ? (
-                    <Badge variant="info" size="xs">🌍 ለሁሉም ክፍሎች</Badge>
-                  ) : Array.isArray(quiz.targetGrades) && quiz.targetGrades.length > 0 ? (
-                    quiz.targetGrades.map((g) => (
-                      <Badge key={g} variant="primary" size="xs">
-                        🏫 {formatGradeAmharic(g)}
-                      </Badge>
-                    ))
-                  ) : quiz.course?.name ? (
-                    <Badge variant="primary" size="xs">📘 {quiz.course.name}</Badge>
-                  ) : null}
-                  {quiz.targetShift && quiz.targetShift !== 'All' && (
-                    <Badge variant="neutral" size="xs">🕐 {SHIFT_LABELS[quiz.targetShift]}</Badge>
-                  )}
-                </div>
-
-                {/* Compact Meta Stats */}
-                <div className="grid grid-cols-3 gap-2 pt-1">
-                  <div className="bg-slate-50 dark:bg-slate-800/60 rounded-xl px-2.5 py-2 text-center">
-                    <p className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold">ጥያቄዎች</p>
-                    <p className="text-xs font-extrabold text-slate-800 dark:text-white mt-0.5">
-                      {quiz.questionCount || 0} ({quiz.totalPoints || 0} ነጥብ)
-                    </p>
+                {/* Clean Action Footer */}
+                <div className="px-5 py-3 bg-slate-50/70 dark:bg-slate-800/40 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(quiz)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1657b8] hover:bg-[#124796] text-white text-xs font-bold cursor-pointer transition-colors"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>አስተካክል</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openResultsModal(quiz)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-500/50 hover:text-emerald-700 dark:hover:text-emerald-400 text-xs font-bold cursor-pointer transition-colors"
+                    >
+                      <BarChart3 className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>ውጤቶች ({quiz.submissionCount || 0})</span>
+                    </button>
                   </div>
-                  <div className="bg-slate-50 dark:bg-slate-800/60 rounded-xl px-2.5 py-2 text-center">
-                    <p className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold">ሰዓት / ማለፊያ</p>
-                    <p className="text-xs font-extrabold text-slate-800 dark:text-white mt-0.5">
-                      {quiz.duration > 0 ? `${quiz.duration} ደቂቃ` : 'ያለ ገደብ'} • {quiz.passingMark ?? 50}%
-                    </p>
-                  </div>
-                  <div className="bg-slate-50 dark:bg-slate-800/60 rounded-xl px-2.5 py-2 text-center">
-                    <p className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold">ተሳታፊዎች</p>
-                    <p className="text-xs font-extrabold text-[#1657b8] dark:text-blue-400 mt-0.5">
-                      {quiz.submissionCount || 0} {quiz.submissionCount > 0 ? `(${quiz.avgPercentage}%)` : ''}
-                    </p>
+
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={notifyingId === quiz._id}
+                      onClick={() => handleNotifyTelegram(quiz)}
+                      className={`p-2 rounded-xl border transition-colors cursor-pointer disabled:opacity-50 ${
+                        quiz.notifiedTelegram
+                          ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800 text-sky-600'
+                          : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 hover:text-sky-600 hover:border-sky-300'
+                      }`}
+                      title={quiz.notifiedTelegram ? 'Telegram ተልኳል — ዳግም ላክ' : 'ለቴሌግራም ግሩፕ አሳውቅ'}
+                    >
+                      {notifyingId === quiz._id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(quiz, 'preview')}
+                      className="p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-[#1657b8] hover:border-blue-300 cursor-pointer transition-colors"
+                      title="የተማሪ ቅድመ-እይታ (Preview)"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={duplicatingId === quiz._id}
+                      onClick={() => handleDuplicateExam(quiz)}
+                      className="p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer disabled:opacity-50 transition-colors"
+                      title="ፈተናውን አባዛ (Duplicate)"
+                    >
+                      {duplicatingId === quiz._id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={togglingId === quiz._id}
+                      onClick={() => handleTogglePublish(quiz)}
+                      className="p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-amber-600 cursor-pointer disabled:opacity-50 transition-colors"
+                      title={quiz.published ? 'ወደ ረቂቅ ቀይር (Hide)' : 'አትም (Publish)'}
+                    >
+                      {quiz.published ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteExam(quiz)}
+                      className="p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-rose-600 hover:border-rose-200 cursor-pointer transition-colors"
+                      title="ሰርዝ"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 </div>
               </div>
-
-              {/* Actions */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => openEditModal(quiz)}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1657b8] hover:bg-[#124796] text-white text-xs font-bold cursor-pointer transition-colors"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" /> ጥያቄዎች / አስተካክል
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openResultsModal(quiz)}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer transition-colors"
-                  >
-                    <BarChart3 className="w-3.5 h-3.5" /> ውጤቶች ({quiz.submissionCount || 0})
-                  </button>
-                  <button
-                    type="button"
-                    disabled={notifyingId === quiz._id}
-                    onClick={() => handleNotifyTelegram(quiz)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 hover:bg-sky-100 text-xs font-bold cursor-pointer disabled:opacity-50"
-                    title="ለክፍሉ የቴሌግራም ግሩፕ አሳውቅ"
-                  >
-                    {notifyingId === quiz._id ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Send className="w-3.5 h-3.5" />
-                    )}
-                    Telegram
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => openEditModal(quiz, 'preview')}
-                    className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-blue-950/40 hover:text-[#1657b8] cursor-pointer"
-                    title="የተማሪ ቅድመ-እይታ (Preview)"
-                  >
-                    <BookOpen className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={duplicatingId === quiz._id}
-                    onClick={() => handleDuplicateExam(quiz)}
-                    className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
-                    title="ፈተናውን አባዛ (Duplicate as Draft)"
-                  >
-                    {duplicatingId === quiz._id ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Copy className="w-3.5 h-3.5" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={togglingId === quiz._id}
-                    onClick={() => handleTogglePublish(quiz)}
-                    className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                    title={quiz.published ? 'ወደ ረቂቅ ቀይር (Hide)' : 'አትም (Publish)'}
-                  >
-                    {quiz.published ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteExam(quiz)}
-                    className="p-1.5 rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                    title="ሰርዝ"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            </Card>
-          ))}
+            );
+          })}
         </div>
       )}
 

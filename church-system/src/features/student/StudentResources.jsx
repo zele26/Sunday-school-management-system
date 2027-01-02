@@ -14,6 +14,10 @@ import {
   Maximize2,
   Minimize2,
   ArrowLeft,
+  FileText,
+  PlayCircle,
+  Link2,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { apiFetch } from '../../api/apiClient';
 import { formatEthiopianDate } from '../../utils/ethiopianDate';
@@ -329,7 +333,7 @@ const StudentResources = () => {
           )}
         </Card>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
           {filtered.map((r) => {
             const gradesList = Array.isArray(r.targetGrades) && r.targetGrades.length > 0
               ? r.targetGrades
@@ -337,82 +341,137 @@ const StudentResources = () => {
               ? [r.targetGrade]
               : [];
             const primaryUrl = r.fileUrl || r.externalLink;
+            const rType = r.resourceType || 'PDF';
+            const isVideo = rType === 'YouTube' || rType === 'Video';
+            const isAudio = rType === 'Audio';
+            const isLink = rType === 'Link';
+            const isImg = rType === 'Image';
+
+            const theme = isVideo
+              ? {
+                  bar: 'from-rose-500 to-orange-500',
+                  iconBg: 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400',
+                  pill: 'bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300',
+                  Icon: PlayCircle,
+                }
+              : isAudio
+              ? {
+                  bar: 'from-emerald-500 to-teal-500',
+                  iconBg: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400',
+                  pill: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300',
+                  Icon: Music,
+                }
+              : isLink
+              ? {
+                  bar: 'from-sky-500 to-blue-600',
+                  iconBg: 'bg-sky-50 dark:bg-sky-950/50 text-sky-600 dark:text-sky-400',
+                  pill: 'bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300',
+                  Icon: Link2,
+                }
+              : isImg
+              ? {
+                  bar: 'from-violet-500 to-indigo-500',
+                  iconBg: 'bg-violet-50 dark:bg-violet-950/50 text-violet-600 dark:text-violet-400',
+                  pill: 'bg-violet-50 text-violet-700 dark:bg-violet-950/50 dark:text-violet-300',
+                  Icon: ImageIcon,
+                }
+              : {
+                  bar: 'from-[#1657b8] to-indigo-600',
+                  iconBg: 'bg-blue-50 dark:bg-blue-950/50 text-[#1657b8] dark:text-blue-400',
+                  pill: 'bg-blue-50 text-[#1657b8] dark:bg-blue-950/50 dark:text-blue-300',
+                  Icon: FileText,
+                };
+
+            const TypeIcon = theme.Icon;
+            const audienceText =
+              r.course?.name
+                ? r.course.name
+                : r.audience === 'All'
+                ? 'ለሁሉም ክፍሎች'
+                : gradesList.length > 0
+                ? gradesList.length <= 2
+                  ? gradesList.map(formatGradeAmharic).join('፣ ')
+                  : `${formatGradeAmharic(gradesList[0])} +${gradesList.length - 1}`
+                : '';
+
             return (
-              <Card
+              <div
                 key={r._id}
-                variant="default"
-                padding="lg"
-                className="hover:shadow-md transition-all flex flex-col justify-between gap-3"
+                className="group relative bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs hover:shadow-lg hover:-translate-y-0.5 transition-all duration-200 overflow-hidden flex flex-col justify-between"
               >
-                <div className="flex items-start gap-3">
-                  <span className="text-2xl p-2.5 bg-blue-50 dark:bg-blue-950/50 border border-blue-100 dark:border-blue-900/50 rounded-xl shrink-0">
-                    {TYPE_ICONS[r.resourceType] || '📄'}
-                  </span>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-start justify-between gap-2">
-                      <h3 className="font-bold text-base text-slate-900 dark:text-white leading-snug">
-                        {r.title}
-                      </h3>
-                      <Badge variant="neutral" size="xs">{r.resourceType || 'ፋይል'}</Badge>
-                    </div>
+                {/* Thin color accent bar */}
+                <div className={`h-1 w-full bg-gradient-to-r ${theme.bar}`} />
 
-                    <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
-                      {r.audience === 'All' ? (
-                        <Badge variant="info" size="xs">🌍 ለሁሉም ክፍሎች</Badge>
-                      ) : r.audience === 'Grade' && gradesList.length > 0 ? (
-                        gradesList.map((g) => (
-                          <Badge key={g} variant="primary" size="xs">🏫 {formatGradeAmharic(g)}</Badge>
-                        ))
-                      ) : r.course?.name ? (
-                        <Badge variant="gold" size="xs">📘 {r.course.name}</Badge>
-                      ) : null}
+                <div className="p-5 flex-1 flex flex-col gap-3.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className={`w-11 h-11 rounded-xl ${theme.iconBg} flex items-center justify-center shrink-0`}>
+                      <TypeIcon className="w-5 h-5" />
                     </div>
+                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wide ${theme.pill}`}>
+                      {rType}
+                    </span>
+                  </div>
 
+                  <div className="space-y-1.5">
+                    <h3 className="font-extrabold text-[15px] text-slate-900 dark:text-white leading-snug line-clamp-2 group-hover:text-[#1657b8] dark:group-hover:text-blue-400 transition-colors">
+                      {r.title}
+                    </h3>
                     {r.description && (
-                      <p className="text-xs text-slate-600 dark:text-slate-300 mt-2 leading-relaxed">
+                      <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed">
                         {r.description}
                       </p>
                     )}
                   </div>
+
+                  <div className="mt-auto pt-1 flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                    {audienceText ? (
+                      <span className="font-semibold text-slate-600 dark:text-slate-300 truncate">
+                        {audienceText}
+                      </span>
+                    ) : (
+                      <span />
+                    )}
+                    <span className="shrink-0 text-slate-400">
+                      {formatEthiopianDate(r.uploadDate || r.createdAt)}
+                    </span>
+                  </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {primaryUrl && (
-                      <button
-                        type="button"
-                        onClick={() => openInPageViewer(r, primaryUrl)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1657b8] hover:bg-[#124796] text-white text-xs font-bold transition-colors cursor-pointer"
-                      >
-                        <Eye className="w-3.5 h-3.5" /> እዚህው ክፈት (Open)
-                      </button>
-                    )}
-                    {r.fileUrl && r.externalLink && (
-                      <button
-                        type="button"
-                        onClick={() => openInPageViewer(r, r.externalLink)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors cursor-pointer"
-                      >
-                        <Eye className="w-3.5 h-3.5" /> ሊንክ ተመልከት
-                      </button>
-                    )}
-                    {r.fileUrl && (
-                      <a
-                        href={r.fileUrl}
-                        download={r.fileName || undefined}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold transition-colors"
-                      >
-                        <Download className="w-3.5 h-3.5" /> አውርድ
-                      </a>
-                    )}
-                  </div>
-                  <span className="text-[11px] text-slate-400">
-                    📅 {formatEthiopianDate(r.uploadDate || r.createdAt)}
-                  </span>
+                <div className="px-5 py-3.5 bg-slate-50/70 dark:bg-slate-800/40 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2">
+                  {primaryUrl && (
+                    <button
+                      type="button"
+                      onClick={() => openInPageViewer(r, primaryUrl)}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-[#1657b8] hover:bg-[#124796] text-white text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>ክፈት</span>
+                    </button>
+                  )}
+                  {r.fileUrl && r.externalLink && (
+                    <button
+                      type="button"
+                      onClick={() => openInPageViewer(r, r.externalLink)}
+                      className="inline-flex items-center justify-center p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-emerald-600 hover:bg-emerald-50 transition-colors cursor-pointer"
+                      title="ሊንክ ተመልከት"
+                    >
+                      <ExternalLink className="w-4 h-4" />
+                    </button>
+                  )}
+                  {r.fileUrl && (
+                    <a
+                      href={r.fileUrl}
+                      download={r.fileName || undefined}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-[#1657b8] hover:border-[#1657b8]/40 transition-colors"
+                      title="አውርድ"
+                    >
+                      <Download className="w-4 h-4" />
+                    </a>
+                  )}
                 </div>
-              </Card>
+              </div>
             );
           })}
         </div>
