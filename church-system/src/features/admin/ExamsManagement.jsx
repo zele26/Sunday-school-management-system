@@ -118,6 +118,7 @@ const ExamsManagement = ({ portalRole = 'admin' }) => {
   // Bulk Question Import inside Questions Tab
   const [showBulkImport, setShowBulkImport] = useState(false);
   const [bulkImportText, setBulkImportText] = useState('');
+  const [uploadingExamDoc, setUploadingExamDoc] = useState(false);
 
   // Results & Grading Modal
   const [resultsModal, setResultsModal] = useState(null); // { quiz, summary, results, questions, questionStats }
@@ -378,6 +379,57 @@ const ExamsManagement = ({ portalRole = 'admin' }) => {
     setBulkImportText('');
     setShowBulkImport(false);
     toast.success(`✅ ${imported.length} ጥያቄዎች በተሳካ ሁኔታ ገብተዋል!`);
+  };
+
+  const handleUploadExamDocument = async (file) => {
+    if (!file) return;
+    setUploadingExamDoc(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await apiFetch('/api/quizzes/parse-document', {
+        method: 'POST',
+        body: fd,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || 'ፋይሉን ማንበብ አልተቻለም');
+      }
+      const imported = (data.questions || []).map((q, idx) => ({
+        _localId: `doc-${Date.now()}-${idx}`,
+        type: q.type || 'Multiple Choice',
+        text: q.text || '',
+        options: Array.isArray(q.options) ? q.options : [],
+        matchingPairs: Array.isArray(q.matchingPairs) ? q.matchingPairs : [],
+        correctAnswer: q.correctAnswer || '',
+        points: Number(q.points) > 0 ? Number(q.points) : 1,
+        explanation: q.explanation || '',
+      }));
+
+      if (imported.length === 0) {
+        toast.error('ከፋይሉ ውስጥ ጥያቄዎችን መለየት አልተቻለም። ስካን የተደረገ ፎቶ ከሆነ ጽሑፉን ኮፒ አድርገው ይለጥፉ።');
+        return;
+      }
+
+      setQuestions((prev) => {
+        const nonEmpty = prev.filter((q) => q.text && q.text.trim().length > 0);
+        return [...nonEmpty, ...imported];
+      });
+
+      if (data.detectedTitle && !form.title.trim()) {
+        setForm((f) => ({ ...f, title: data.detectedTitle }));
+      }
+      if (data.detectedGrade && (!form.targetGrades || form.targetGrades.length === 0)) {
+        setForm((f) => ({ ...f, audience: 'Grade', targetGrades: [data.detectedGrade] }));
+      }
+
+      setShowBulkImport(false);
+      toast.success(`📄 ${imported.length} ጥያቄዎች ከፋይሉ በተሳካ ሁኔታ ተነበው ገብተዋል!`);
+    } catch (err) {
+      toast.error(err.message || 'የፈተና ፋይሉን መጫን አልተቻለም');
+    } finally {
+      setUploadingExamDoc(false);
+    }
   };
 
   const handleSaveExam = async (e) => {
@@ -1554,10 +1606,41 @@ const ExamsManagement = ({ portalRole = 'admin' }) => {
                   </div>
 
                   {showBulkImport && (
-                    <div className="p-4 rounded-2xl border-2 border-dashed border-[#1657b8]/40 bg-white dark:bg-slate-900 space-y-3">
+                    <div className="p-4 rounded-2xl border-2 border-dashed border-[#1657b8]/40 bg-white dark:bg-slate-900 space-y-4">
+                      {/* Direct PDF / Word / TXT Exam Paper Upload */}
+                      <div className="p-3.5 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="space-y-0.5">
+                          <p className="text-xs font-extrabold text-slate-900 dark:text-white">
+                            📄 የፈተና ወረቀት ፋይል ይጫኑ (.PDF / .DOCX / .TXT)
+                          </p>
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                            የአማርኛ/ግእዝ ፈተናዎችን (እውነት/ሐሰት፣ አዛምዱ፣ ምርጫ፣ አጭር መልስ እና የግእዝ ቁጥሮች ፩-፲) በራስ-ሰር ወደ ኦንላይን ጥያቄዎች ይቀይራል።
+                          </p>
+                        </div>
+                        <label className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#1657b8] hover:bg-[#124796] text-white text-xs font-bold cursor-pointer shrink-0 shadow-xs">
+                          {uploadingExamDoc ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Upload className="w-4 h-4" />
+                          )}
+                          <span>{uploadingExamDoc ? 'በማንበብ ላይ...' : 'PDF / Word ምረጥ'}</span>
+                          <input
+                            type="file"
+                            accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
+                            disabled={uploadingExamDoc}
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              if (f) handleUploadExamDocument(f);
+                              e.target.value = '';
+                            }}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+
                       <div className="text-xs text-slate-600 dark:text-slate-300 space-y-1">
                         <p className="font-extrabold text-slate-900 dark:text-white">
-                          📋 ጥያቄዎችን በባዶ መስመር እየለዩ ይለጥፉ (Paste)፦
+                          📋 ወይም ጥያቄዎችን በጽሑፍ ይለጥፉ (Paste)፦
                         </p>
                         <p className="text-[11px] text-slate-500">
                           ለምሳሌ፡ በትክክለኛው ምርጫ መጨረሻ ላይ <code>*</code> ያድርጉ ወይም <code>መልስ: B</code> / <code>Answer: True</code> ይጻፉ።
@@ -1609,6 +1692,7 @@ const ExamsManagement = ({ portalRole = 'admin' }) => {
                           >
                             <option value="Multiple Choice">ምርጫ (Multiple Choice)</option>
                             <option value="True/False">እውነት/ሐሰት (True/False)</option>
+                            <option value="Matching">አዛምዱ (Matching ሀ ↔ ለ)</option>
                             <option value="Short Answer">አጭር መልስ (Short Answer)</option>
                             <option value="Fill in the Blank">ባዶ ቦታ (Fill in the Blank)</option>
                             <option value="Essay">ድርሰት / ማብራሪያ (Essay)</option>
@@ -1755,6 +1839,91 @@ const ExamsManagement = ({ portalRole = 'admin' }) => {
                             >
                               {item.label}
                             </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Matching (አዛምዱ) Editor */}
+                      {q.type === 'Matching' && (
+                        <div className="space-y-2.5 p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-[11px] font-extrabold text-[#1657b8] dark:text-blue-400">
+                              🔗 አዛምዱ (ሀ ↔ ለ) — ለእያንዳንዱ የሀ ጥያቄ ትክክለኛውን የለ መልስ ይምረጡ ወይም ይጻፉ
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextPairs = [...(q.matchingPairs || []), { left: '', right: '' }];
+                                updateQuestion(qIdx, { matchingPairs: nextPairs });
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-[#1657b8] dark:text-blue-300 text-[11px] font-bold cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" /> ጥንድ ጨምር
+                            </button>
+                          </div>
+
+                          {(q.matchingPairs || []).map((pair, pIdx) => (
+                            <div key={pIdx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                              <div className="sm:col-span-5 flex items-center gap-1.5">
+                                <span className="text-[11px] font-black text-slate-400 w-5">{pIdx + 1}.</span>
+                                <input
+                                  type="text"
+                                  value={pair.left || ''}
+                                  onChange={(e) => {
+                                    const nextPairs = [...(q.matchingPairs || [])];
+                                    nextPairs[pIdx] = { ...nextPairs[pIdx], left: e.target.value };
+                                    updateQuestion(qIdx, { matchingPairs: nextPairs });
+                                  }}
+                                  placeholder="የሀ ረድፍ ጥያቄ..."
+                                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                                />
+                              </div>
+                              <div className="sm:col-span-6">
+                                {Array.isArray(q.options) && q.options.length > 0 ? (
+                                  <select
+                                    value={pair.right || ''}
+                                    onChange={(e) => {
+                                      const nextPairs = [...(q.matchingPairs || [])];
+                                      nextPairs[pIdx] = { ...nextPairs[pIdx], right: e.target.value };
+                                      updateQuestion(qIdx, { matchingPairs: nextPairs });
+                                    }}
+                                    className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50/40 dark:bg-emerald-950/30 text-xs font-semibold"
+                                  >
+                                    <option value="">-- ትክክለኛውን የለ መልስ ይምረጡ --</option>
+                                    {q.options.map((opt, oIdx) => (
+                                      <option key={oIdx} value={opt}>
+                                        {opt}
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : (
+                                  <input
+                                    type="text"
+                                    value={pair.right || ''}
+                                    onChange={(e) => {
+                                      const nextPairs = [...(q.matchingPairs || [])];
+                                      nextPairs[pIdx] = { ...nextPairs[pIdx], right: e.target.value };
+                                      updateQuestion(qIdx, { matchingPairs: nextPairs });
+                                    }}
+                                    placeholder="ትክክለኛው የለ መልስ..."
+                                    className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50/40 dark:bg-emerald-950/30 text-xs"
+                                  />
+                                )}
+                              </div>
+                              <div className="sm:col-span-1 flex justify-end">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextPairs = (q.matchingPairs || []).filter((_, i) => i !== pIdx);
+                                    updateQuestion(qIdx, { matchingPairs: nextPairs });
+                                  }}
+                                  className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                                  title="አጥፋ"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
                           ))}
                         </div>
                       )}

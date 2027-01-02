@@ -1,7 +1,14 @@
 // routes/education/quizRoutes.js
 const express = require('express');
 const router = express.Router();
+const multer = require('multer');
 const { protect, authorize } = require('../../middleware/auth');
+const { parseExamDocumentText } = require('../../utils/examDocumentParser');
+
+const examDocUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 15 * 1024 * 1024 }, // 15 MB max
+});
 const Quiz = require('../../models/education/Quiz');
 const Question = require('../../models/education/Question');
 const ExamResult = require('../../models/education/ExamResult');
@@ -139,7 +146,7 @@ const sanitizeQuestionsInput = (questionsInput = [], quizId) => {
     .map((q, idx) => {
       const text = String(q.text || q.questionText || '').trim();
       if (!text) return null;
-      const type = ['Multiple Choice', 'True/False', 'Short Answer', 'Essay', 'Fill in the Blank'].includes(q.type)
+      const type = ['Multiple Choice', 'True/False', 'Short Answer', 'Essay', 'Fill in the Blank', 'Matching'].includes(q.type)
         ? q.type
         : 'Multiple Choice';
       let options = Array.isArray(q.options)
@@ -148,6 +155,15 @@ const sanitizeQuestionsInput = (questionsInput = [], quizId) => {
       if (type === 'True/False' && options.length === 0) {
         options = ['True', 'False'];
       }
+      const matchingPairs =
+        type === 'Matching' && Array.isArray(q.matchingPairs)
+          ? q.matchingPairs
+              .map((p) => ({
+                left: String(p?.left || '').trim(),
+                right: String(p?.right || '').trim(),
+              }))
+              .filter((p) => p.left)
+          : [];
       const points = Number(q.points) > 0 ? Number(q.points) : 1;
       return {
         _id: q._id || undefined,
@@ -155,6 +171,7 @@ const sanitizeQuestionsInput = (questionsInput = [], quizId) => {
         type,
         text,
         options,
+        matchingPairs,
         correctAnswer: q.correctAnswer !== undefined && q.correctAnswer !== null
           ? String(q.correctAnswer).trim()
           : '',
@@ -165,6 +182,74 @@ const sanitizeQuestionsInput = (questionsInput = [], quizId) => {
     })
     .filter(Boolean);
 };
+
+// ---------- Admin/Teacher: Parse Uploaded Exam Paper (.pdf, .docx, .txt) into Structured Questions ----------
+router.post(
+  '/parse-document',
+  authorize(...ADMIN_TEACHER_ROLES),
+  examDocUpload.single('file'),
+  async (req, res) => {
+    try {
+      let rawText = String(req.body?.rawText || '').trim();
+
+      if (req.file) {
+        const originalName = String(req.file.originalname || '').toLowerCase();
+        const mime = String(req.file.mimetype || '').toLowerCase();
+
+        if (originalName.endsWith('.pdf') || mime === 'application/pdf') {
+          let pdfParse;
+          try {
+            pdfParse = require('pdf-parse');
+          } catch {
+            return res.status(503).json({
+              message:
+                'PDF parser package (pdf-parse) is not installed on the server yet. Run `npm install` in church-server.',
+            });
+          }
+          const parsedPdf = await pdfParse(req.file.buffer);
+          rawText = String(parsedPdf?.text || '').trim();
+        } else if (
+          originalName.endsWith('.docx') ||
+          mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        ) {
+          let mammoth;
+          try {
+            mammoth = require('mammoth');
+          } catch {
+            return res.status(503).json({
+              message:
+                'Word parser package (mammoth) is not installed on the server yet. Run `npm install` in church-server.',
+            });
+          }
+          const result = await mammoth.extractRawText({ buffer: req.file.buffer });
+          rawText = String(result?.value || '').trim();
+        } else if (originalName.endsWith('.txt') || mime.startsWith('text/')) {
+          rawText = req.file.buffer.toString('utf8').trim();
+        } else {
+          return res.status(400).json({
+            message: 'Unsupported file format. Please upload a .pdf, .docx, or .txt exam file.',
+          });
+        }
+      }
+
+      if (!rawText) {
+        return res.status(400).json({
+          message:
+            'No readable text found in the uploaded document. If it is a scanned image PDF, please copy-paste the text or upload a text-based PDF/Word file.',
+        });
+      }
+
+      const parsed = parseExamDocumentText(rawText);
+      res.json({
+        ...parsed,
+        rawTextPreview: rawText.slice(0, 1500),
+      });
+    } catch (err) {
+      console.error('Error parsing exam document:', err);
+      res.status(500).json({ message: err.message || 'Failed to parse exam document.' });
+    }
+  }
+);
 
 // ---------- Admin/Teacher: AI Generate Draft Exam from Uploaded Resources (Gemini Structured JSON) ----------
 router.post('/ai-generate', authorize(...ADMIN_TEACHER_ROLES), async (req, res) => {
@@ -899,14 +984,30 @@ router.get('/:quizId/take', async (req, res) => {
       questions = shuffleArray(questions);
     }
 
-    // Shuffle Multiple Choice answer options per student (grading matches by text value, not index)
-    if (quiz.shuffleOptions !== false) {
-      questions = questions.map((q) =>
-        q.type === 'Multiple Choice' && Array.isArray(q.options) && q.options.length > 1
-          ? { ...q, options: shuffleArray(q.options) }
-          : q
-      );
-    }
+    // Shuffle Multiple Choice options & strip right-hand answers from Matching questions
+    questions = questions.map((q) => {
+      if (q.type === 'Matching') {
+        const pairs = Array.isArray(q.matchingPairs) ? q.matchingPairs : [];
+        const poolSet = new Set([
+          ...(Array.isArray(q.options) ? q.options.filter(Boolean) : []),
+          ...pairs.map((p) => p.right).filter(Boolean),
+        ]);
+        return {
+          ...q,
+          matchingPairs: pairs.map((p) => ({ left: p.left })),
+          options: shuffleArray(Array.from(poolSet)),
+        };
+      }
+      if (
+        quiz.shuffleOptions !== false &&
+        q.type === 'Multiple Choice' &&
+        Array.isArray(q.options) &&
+        q.options.length > 1
+      ) {
+        return { ...q, options: shuffleArray(q.options) };
+      }
+      return q;
+    });
 
     // Check if an active server-tracked session already exists for this attempt (prevents timer reset)
     const nextAttemptNumber = attemptsUsed + 1;
@@ -1078,7 +1179,33 @@ router.post('/:quizId/submit', async (req, res) => {
       let isCorrect = false;
       let pointsEarned = 0;
 
-      if (['Multiple Choice', 'True/False', 'Fill in the Blank'].includes(question.type)) {
+      if (question.type === 'Matching') {
+        const pairs = Array.isArray(question.matchingPairs) ? question.matchingPairs : [];
+        let studentMatches = {};
+        try {
+          studentMatches = selectedAnswer ? JSON.parse(selectedAnswer) : {};
+        } catch {
+          studentMatches = {};
+        }
+        const gradablePairs = pairs.filter((p) => String(p.right || '').trim());
+        if (gradablePairs.length === 0) {
+          needsManualGrading = true;
+        } else {
+          let correctCount = 0;
+          pairs.forEach((p, idx) => {
+            const expected = String(p.right || '').trim().toLowerCase();
+            if (!expected) return;
+            const chosen = String(studentMatches[idx] || studentMatches[String(idx)] || '')
+              .trim()
+              .toLowerCase();
+            if (chosen && chosen === expected) {
+              correctCount += 1;
+            }
+          });
+          pointsEarned = Math.round((correctCount / gradablePairs.length) * qPoints * 100) / 100;
+          isCorrect = correctCount === gradablePairs.length;
+        }
+      } else if (['Multiple Choice', 'True/False', 'Fill in the Blank'].includes(question.type)) {
         const expected = String(question.correctAnswer || '').trim().toLowerCase();
         if (selectedAnswer && expected && selectedAnswer.toLowerCase() === expected) {
           isCorrect = true;

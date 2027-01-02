@@ -47,6 +47,7 @@ import {
 const QUESTION_TYPE_LABELS = {
   'Multiple Choice': 'ምርጫ',
   'True/False': 'እውነት / ሐሰት',
+  Matching: 'አዛምዱ (ሀ ↔ ለ)',
   'Short Answer': 'አጭር መልስ',
   'Fill in the Blank': 'ባዶ ቦታ',
   Essay: 'ድርሰት',
@@ -904,6 +905,60 @@ const StudentTakeExam = () => {
             })}
           </div>
         )}
+
+        {/* Matching (አዛምዱ ሀ ↔ ለ) */}
+        {q.type === 'Matching' && (() => {
+          const pairs = Array.isArray(q.matchingPairs) ? q.matchingPairs : [];
+          const rightOptions = Array.isArray(q.options) ? q.options : [];
+          let selectedMap = {};
+          try {
+            selectedMap = currentAns ? JSON.parse(currentAns) : {};
+          } catch {
+            selectedMap = {};
+          }
+          const handleMatchSelect = (pairIdx, val) => {
+            const next = { ...selectedMap, [pairIdx]: val };
+            const hasAny = Object.values(next).some((v) => String(v || '').trim());
+            handleAnswerChange(q._id, hasAny ? JSON.stringify(next) : '');
+          };
+          return (
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-12 text-[11px] font-extrabold text-slate-500 uppercase px-3">
+                <span className="col-span-5">ሀ (ጥያቄ)</span>
+                <span className="col-span-7">ለ (ተዛማጅ መልስ ይምረጡ)</span>
+              </div>
+              {pairs.map((pair, pIdx) => (
+                <div
+                  key={pIdx}
+                  className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center p-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40"
+                >
+                  <div className="sm:col-span-5 flex items-start gap-2">
+                    <span className="w-6 h-6 rounded-lg bg-[#1657b8]/10 text-[#1657b8] dark:text-blue-300 font-black text-xs flex items-center justify-center shrink-0">
+                      {pIdx + 1}
+                    </span>
+                    <span className="text-sm font-bold text-slate-800 dark:text-slate-100 leading-snug">
+                      {pair.left}
+                    </span>
+                  </div>
+                  <div className="sm:col-span-7">
+                    <select
+                      value={selectedMap[pIdx] || ''}
+                      onChange={(e) => handleMatchSelect(pIdx, e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-xl border-2 border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-semibold text-slate-800 dark:text-white focus:outline-none focus:border-[#1657b8]"
+                    >
+                      <option value="">-- ተዛማጅ መልስ ይምረጡ --</option>
+                      {rightOptions.map((opt, oIdx) => (
+                        <option key={oIdx} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              ))}
+            </div>
+          );
+        })()}
 
         {/* Short Answer / Essay / Fill in the Blank */}
         {['Short Answer', 'Essay', 'Fill in the Blank'].includes(q.type) && (
