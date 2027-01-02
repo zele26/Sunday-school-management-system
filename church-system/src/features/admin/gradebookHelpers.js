@@ -8,6 +8,40 @@ export const SEMESTERS = [
   { value: 'Annual', label: 'ዓመታዊ (Annual)' },
 ];
 
+export const SEMESTER_OPTIONS = SEMESTERS;
+
+export const getLetterGradeStyle = (letter) => {
+  if (!letter || letter === '—') {
+    return 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
+  }
+  if (letter.startsWith('A')) {
+    return 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800';
+  }
+  if (letter.startsWith('B')) {
+    return 'bg-blue-50 text-[#1657b8] border-blue-200 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-800';
+  }
+  if (letter.startsWith('C')) {
+    return 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800';
+  }
+  if (letter === 'D') {
+    return 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/50 dark:text-orange-300 dark:border-orange-800';
+  }
+  return 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800';
+};
+
+export const formatSourceLabel = (source) => {
+  switch (source) {
+    case 'online_exam':
+      return '💻 ኦንላይን ፈተና';
+    case 'excel_import':
+      return '📊 Excel / CSV';
+    case 'hybrid':
+      return '🔄 ድብልቅ (Hybrid)';
+    default:
+      return '✍️ በእጅ የተመዘገበ';
+  }
+};
+
 export const computeLetterGrade = (score) => {
   const s = Number(score) || 0;
   if (s >= 90) return 'A+';
